@@ -1,0 +1,549 @@
+import { useState, useEffect, useCallback } from "react";
+
+const STORAGE_KEY = "fuel-calculator-data";
+
+const TYPES = {
+  P: { label: "Premium", color: "#10b981", light: "#ecfdf5", border: "#6ee7b7", dark: "#065f46" },
+  U: { label: "Unleaded", color: "#3b82f6", light: "#eff6ff", border: "#93c5fd", dark: "#1e3a8a" },
+  D: { label: "Diesel", color: "#f59e0b", light: "#fffbeb", border: "#fcd34d", dark: "#78350f" },
+};
+
+const fmt = (n) =>
+  isNaN(n) ? "—" : n.toLocaleString("en-PH", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+
+const uid = () => crypto.randomUUID();
+
+const parseNum = (s) => {
+  if (s === "" || s === null || s === undefined) return 0;
+  const n = parseFloat(s);
+  return isNaN(n) ? 0 : n;
+};
+
+function ReadingInput({ label, value, onChange, placeholder = "000000.00" }) {
+  return (
+    <div>
+      <div style={{ fontSize: 11, color: "#64748b", marginBottom: 3, fontWeight: 700, letterSpacing: 0.5 }}>{label}</div>
+      <input
+        type="number"
+        step="0.01"
+        placeholder={placeholder}
+        value={value}
+        onChange={(e) => onChange(e.target.value)}
+        style={{
+          width: "100%", padding: "8px 10px", borderRadius: 8,
+          border: "1.5px solid #e2e8f0", fontSize: 14, fontFamily: "'Courier New', monospace",
+          boxSizing: "border-box", background: "#fff", color: "#1e293b", outline: "none",
+          transition: "border-color 0.15s",
+        }}
+        onFocus={(e) => (e.target.style.borderColor = "#6366f1")}
+        onBlur={(e) => (e.target.style.borderColor = "#e2e8f0")}
+      />
+    </div>
+  );
+}
+
+function SummaryRow({ label, value, sign = "", color = "#f1f5f9", textColor = "#1e293b", bold = false, large = false }) {
+  return (
+    <div style={{
+      display: "flex", justifyContent: "space-between", alignItems: "center",
+      padding: "8px 12px", borderRadius: 8, background: color, marginBottom: 6,
+    }}>
+      <span style={{ fontSize: large ? 15 : 13, color: textColor, fontWeight: bold ? 700 : 400 }}>{label}</span>
+      <span style={{ fontSize: large ? 16 : 14, fontWeight: bold ? 800 : 600, color: textColor, fontFamily: "'Courier New', monospace" }}>
+        {sign}₱{fmt(value)}
+      </span>
+    </div>
+  );
+}
+
+function SummaryInput({ label, value, onChange, sign = "−" }) {
+  return (
+    <div style={{ marginBottom: 8 }}>
+      <div style={{ fontSize: 12, color: "#94a3b8", marginBottom: 4, fontWeight: 600 }}>{sign} {label}</div>
+      <input
+        type="number"
+        step="0.01"
+        placeholder="0.00"
+        value={value}
+        onChange={(e) => onChange(e.target.value)}
+        style={{
+          width: "100%", padding: "9px 12px", borderRadius: 8,
+          border: "1.5px solid #334155", background: "#0f172a",
+          color: "white", fontSize: 14, fontFamily: "'Courier New', monospace",
+          boxSizing: "border-box", outline: "none",
+        }}
+      />
+    </div>
+  );
+}
+
+export default function FuelCalculator() {
+  const [name, setName] = useState("");
+  const [date, setDate] = useState(new Date().toISOString().slice(0, 10));
+  const [products, setProducts] = useState([]);
+  const [summary, setSummary] = useState({ ws: "", expenses: "", deposit: "", cash: "" });
+
+  // Persist state to localStorage
+  useEffect(() => {
+    try {
+      const saved = localStorage.getItem(STORAGE_KEY);
+      if (saved) {
+        const data = JSON.parse(saved);
+        if (data.name !== undefined) setName(data.name);
+        if (data.date !== undefined) setDate(data.date);
+        if (data.products?.length) setProducts(data.products);
+        if (data.summary) setSummary(data.summary);
+      }
+    } catch (e) { /* ignore parse errors */ }
+  }, []);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(STORAGE_KEY, JSON.stringify({ name, date, products, summary }));
+    } catch (e) { /* ignore storage errors */ }
+  }, [name, date, products, summary]);
+
+  // Clear data (for testing/debug)
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    if (params.get("reset") === "true") {
+      localStorage.removeItem(STORAGE_KEY);
+      setName("");
+      setDate(new Date().toISOString().slice(0, 10));
+      setProducts([]);
+      setSummary({ ws: "", expenses: "", deposit: "", cash: "" });
+    }
+  }, []);
+
+  const clearAll = useCallback(() => {
+    if (confirm("Clear all data?")) {
+      setProducts([]);
+      setSummary({ ws: "", expenses: "", deposit: "", cash: "" });
+    }
+  }, []);
+
+  // ─── Product mutations ────────────────────────────────────────────────────
+  const addProduct = (type) =>
+    setProducts((prev) => [
+      ...prev,
+      { id: uid(), type, price: "", readings: [{ id: uid(), latest: "", previous: "" }], useWS: false, wsLiters: "", wsPrice: "" },
+    ]);
+
+  const updProd = (pid, field, val) =>
+    setProducts((prev) => prev.map((p) => (p.id === pid ? { ...p, [field]: val } : p)));
+
+  const removeProd = (pid) => setProducts((prev) => prev.filter((p) => p.id !== pid));
+
+  const addReading = (pid) =>
+    setProducts((prev) =>
+      prev.map((p) => (p.id === pid ? { ...p, readings: [...p.readings, { id: uid(), latest: "", previous: "" }] } : p))
+    );
+
+  const updReading = (pid, rid, field, val) =>
+    setProducts((prev) =>
+      prev.map((p) =>
+        p.id === pid ? { ...p, readings: p.readings.map((r) => (r.id === rid ? { ...r, [field]: val } : r)) } : p
+      )
+    );
+
+  const removeReading = (pid, rid) =>
+    setProducts((prev) =>
+      prev.map((p) => (p.id === pid ? { ...p, readings: p.readings.filter((r) => r.id !== rid) } : p))
+    );
+
+  // ─── Compute ──────────────────────────────────────────────────────────────
+  const computeProd = (p) => {
+    const price = parseNum(p.price);
+    const wsLiters = parseNum(p.wsLiters);
+    const wsPrice = parseNum(p.wsPrice);
+    let totalLiters = 0;
+    const rows = p.readings.map((r) => {
+      const latest = parseNum(r.latest);
+      const prev = parseNum(r.previous);
+      const diff = latest - prev;
+      totalLiters += diff;
+      return { ...r, diff, latest, prev };
+    });
+    const retailLiters = p.useWS ? totalLiters - wsLiters : totalLiters;
+    const retailAmount = retailLiters * price;
+    const wsAmount = wsLiters * wsPrice;
+    return { totalLiters, retailLiters, retailAmount, wsLiters, wsAmount, rows };
+  };
+
+  const allResults = products.map((p) => ({ ...p, res: computeProd(p) }));
+  const grandRetail = allResults.reduce((s, p) => s + p.res.retailAmount, 0);
+  const ws = parseNum(summary.ws);
+  const expenses = parseNum(summary.expenses);
+  const deposit = parseNum(summary.deposit);
+  const cash = parseNum(summary.cash);
+  const afterWS = grandRetail + ws;
+  const afterExp = afterWS - expenses;
+  const afterDep = afterExp - deposit;
+  const overShort = afterDep - cash;
+  const hasCash = summary.cash !== "";
+
+  // ─── Render ───────────────────────────────────────────────────────────────
+  return (
+    <div style={{ fontFamily: "'Segoe UI', system-ui, sans-serif", background: "#f0f4f8", minHeight: "100vh", paddingBottom: 40 }}>
+      {/* ── Header ── */}
+      <div style={{
+        background: "linear-gradient(135deg, #1e293b 0%, #0f172a 100%)",
+        padding: "20px 16px 16px", color: "white",
+      }}>
+        <div style={{ display: "flex", alignItems: "center", gap: 10, marginBottom: 14 }}>
+          <div style={{
+            width: 42, height: 42, borderRadius: 10, background: "linear-gradient(135deg, #22d3ee, #3b82f6)",
+            display: "flex", alignItems: "center", justifyContent: "center", fontSize: 20,
+          }}>⛽</div>
+          <div>
+            <div style={{ fontSize: 18, fontWeight: 800, letterSpacing: -0.5 }}>Fuel Sales Calculator</div>
+            <div style={{ fontSize: 12, color: "#94a3b8" }}>Daily Pump Reading Sheet</div>
+          </div>
+        </div>
+        <div style={{ display: "flex", gap: 8 }}>
+          <input
+            aria-label="Operator name"
+            placeholder="Operator name (e.g. King/JR)"
+            value={name}
+            onChange={(e) => setName(e.target.value)}
+            style={{
+              flex: 1, padding: "8px 12px", borderRadius: 8,
+              border: "1.5px solid #334155", background: "#0f172a",
+              color: "white", fontSize: 13, outline: "none",
+            }}
+          />
+          <input
+            type="date"
+            value={date}
+            onChange={(e) => setDate(e.target.value)}
+            style={{
+              padding: "8px 10px", borderRadius: 8,
+              border: "1.5px solid #334155", background: "#0f172a",
+              color: "white", fontSize: 13, outline: "none",
+            }}
+          />
+        </div>
+      </div>
+
+      <div style={{ maxWidth: 520, margin: "0 auto", padding: "16px 12px" }}>
+        {/* ── Add Buttons ── */}
+        <div style={{ marginBottom: 16 }}>
+          <div style={{ fontSize: 11, color: "#94a3b8", fontWeight: 700, letterSpacing: 1, marginBottom: 8 }}>
+            ADD PRODUCT TYPE
+          </div>
+          <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr 1fr", gap: 8 }}>
+            {Object.entries(TYPES).map(([type, t]) => (
+              <button
+                key={type}
+                onClick={() => addProduct(type)}
+                style={{
+                  padding: "12px 6px", borderRadius: 10, border: `2px solid ${t.border}`,
+                  background: t.light, cursor: "pointer", transition: "all 0.15s",
+                  display: "flex", flexDirection: "column", alignItems: "center", gap: 2,
+                }}
+                onMouseEnter={(e) => { e.currentTarget.style.background = t.color; e.currentTarget.style.color = "white"; }}
+                onMouseLeave={(e) => { e.currentTarget.style.background = t.light; e.currentTarget.style.color = "#1e293b"; }}
+              >
+                <span style={{ fontSize: 22, fontWeight: 900, color: t.color }}>+{type}</span>
+                <span style={{ fontSize: 11, fontWeight: 600, color: "#64748b" }}>{t.label}</span>
+              </button>
+            ))}
+          </div>
+        </div>
+
+        {/* ── Product Cards ── */}
+        {allResults.map((p, pi) => {
+          const t = TYPES[p.type];
+          const res = p.res;
+          const hasData = p.price && res.totalLiters > 0;
+
+          return (
+            <div key={p.id} style={{
+              background: "white", borderRadius: 14, marginBottom: 14,
+              border: `2px solid ${t.border}`, overflow: "hidden",
+              boxShadow: "0 2px 12px rgba(0,0,0,0.06)",
+            }}>
+              {/* Card header */}
+              <div style={{ background: t.color, padding: "10px 14px", display: "flex", alignItems: "center", gap: 8 }}>
+                <div style={{
+                  width: 30, height: 30, borderRadius: 6, background: "rgba(255,255,255,0.25)",
+                  display: "flex", alignItems: "center", justifyContent: "center",
+                  fontWeight: 900, fontSize: 16, color: "white",
+                }}>{p.type}</div>
+                <div style={{ color: "white", fontWeight: 700, flex: 1 }}>
+                  {t.label} <span style={{ opacity: 0.7, fontSize: 13 }}>#{pi + 1}</span>
+                </div>
+                <button
+                  onClick={() => removeProd(p.id)}
+                  style={{
+                    background: "rgba(255,255,255,0.2)", border: "none", color: "white",
+                    borderRadius: 6, padding: "4px 8px", cursor: "pointer", fontSize: 12, fontWeight: 600,
+                  }}
+                >✕</button>
+              </div>
+
+              <div style={{ padding: 14 }}>
+                {/* Price */}
+                <div style={{ marginBottom: 12 }}>
+                  <ReadingInput
+                    label="RETAIL PRICE PER LITER (₱)"
+                    value={p.price}
+                    onChange={(v) => updProd(p.id, "price", v)}
+                    placeholder="e.g. 79.40"
+                  />
+                </div>
+
+                {/* Readings */}
+                <div style={{ fontSize: 11, color: "#64748b", fontWeight: 700, letterSpacing: 0.5, marginBottom: 8 }}>
+                  PUMP READINGS
+                </div>
+                {res.rows.map((r, ri) => (
+                  <div key={r.id} style={{
+                    background: t.light, borderRadius: 10, padding: 10, marginBottom: 8,
+                    border: `1px solid ${t.border}`,
+                  }}>
+                    <div style={{ display: "flex", alignItems: "center", marginBottom: 8 }}>
+                      <div style={{
+                        fontSize: 11, fontWeight: 700, color: t.dark,
+                        background: t.border, borderRadius: 4, padding: "2px 7px",
+                      }}>PUMP {ri + 1}</div>
+                      {p.readings.length > 1 && (
+                        <button
+                          onClick={() => removeReading(p.id, r.id)}
+                          style={{ marginLeft: "auto", background: "none", border: "none", color: "#94a3b8", cursor: "pointer", fontSize: 13 }}
+                        >✕</button>
+                      )}
+                    </div>
+                    <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8, marginBottom: 6 }}>
+                      <ReadingInput
+                        label="LATEST READING"
+                        value={p.readings[ri].latest}
+                        onChange={(v) => updReading(p.id, r.id, "latest", v)}
+                      />
+                      <ReadingInput
+                        label="PREVIOUS READING"
+                        value={p.readings[ri].previous}
+                        onChange={(v) => updReading(p.id, r.id, "previous", v)}
+                      />
+                    </div>
+                    {p.readings[ri].latest && p.readings[ri].previous && (
+                      <div style={{
+                        display: "flex", justifyContent: "space-between",
+                        background: "white", borderRadius: 6, padding: "6px 10px",
+                        border: `1px solid ${t.border}`,
+                      }}>
+                        <span style={{ fontSize: 12, color: "#64748b" }}>
+                          {parseNum(p.readings[ri].latest).toFixed(2)} − {parseNum(p.readings[ri].previous).toFixed(2)}
+                        </span>
+                        <span style={{ fontWeight: 800, color: t.color, fontSize: 13, fontFamily: "'Courier New', monospace" }}>
+                          {fmt(r.diff)} L
+                        </span>
+                      </div>
+                    )}
+                  </div>
+                ))}
+
+                <button
+                  onClick={() => addReading(p.id)}
+                  style={{
+                    width: "100%", padding: "8px", borderRadius: 8,
+                    border: `2px dashed ${t.border}`, background: "transparent",
+                    color: t.color, cursor: "pointer", fontSize: 13, fontWeight: 700, marginBottom: 12,
+                  }}
+                >+ Add Pump / Nozzle</button>
+
+                {/* Wholesale toggle */}
+                <label style={{ display: "flex", alignItems: "center", gap: 8, cursor: "pointer", marginBottom: p.useWS ? 10 : 0 }}>
+                  <div
+                    onClick={() => updProd(p.id, "useWS", !p.useWS)}
+                    style={{
+                      width: 36, height: 20, borderRadius: 10,
+                      background: p.useWS ? t.color : "#cbd5e1", cursor: "pointer",
+                      position: "relative", transition: "background 0.2s",
+                    }}
+                  >
+                    <div style={{
+                      position: "absolute", top: 2, left: p.useWS ? 18 : 2,
+                      width: 16, height: 16, borderRadius: "50%", background: "white",
+                      transition: "left 0.2s", boxShadow: "0 1px 4px rgba(0,0,0,0.2)",
+                    }} />
+                  </div>
+                  <span style={{ fontSize: 13, fontWeight: 600, color: "#475569" }}>
+                    Wholesale at different price
+                  </span>
+                </label>
+
+                {p.useWS && (
+                  <div style={{
+                    background: "#fff7ed", border: "1.5px solid #fed7aa", borderRadius: 10,
+                    padding: 12, marginBottom: 8,
+                  }}>
+                    <div style={{ fontSize: 11, color: "#92400e", fontWeight: 700, letterSpacing: 0.5, marginBottom: 8 }}>
+                      WHOLESALE DEDUCTION
+                    </div>
+                    <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8 }}>
+                      <ReadingInput
+                        label="WS LITERS"
+                        value={p.wsLiters}
+                        onChange={(v) => updProd(p.id, "wsLiters", v)}
+                        placeholder="e.g. 438.70"
+                      />
+                      <ReadingInput
+                        label="WS PRICE/LITER"
+                        value={p.wsPrice}
+                        onChange={(v) => updProd(p.id, "wsPrice", v)}
+                        placeholder="wholesale ₱"
+                      />
+                    </div>
+                    {p.wsLiters && p.wsPrice && (
+                      <div style={{ marginTop: 8, display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+                        <span style={{ fontSize: 12, color: "#92400e" }}>WS Amount:</span>
+                        <span style={{ fontWeight: 800, color: "#d97706", fontFamily: "'Courier New', monospace" }}>
+                          ₱{fmt(res.wsAmount)}
+                        </span>
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {/* Product result */}
+                {hasData && (
+                  <div style={{
+                    background: t.light, border: `1.5px solid ${t.border}`,
+                    borderRadius: 10, padding: 12, marginTop: 8,
+                  }}>
+                    <div style={{ fontSize: 11, color: t.dark, fontWeight: 700, letterSpacing: 0.5, marginBottom: 8 }}>
+                      COMPUTATION
+                    </div>
+                    <div style={{ fontFamily: "'Courier New', monospace", fontSize: 13, lineHeight: 2 }}>
+                      <div style={{ display: "flex", justifyContent: "space-between", color: "#475569" }}>
+                        <span>Total Liters</span>
+                        <span>{fmt(res.totalLiters)} L</span>
+                      </div>
+                      {p.useWS && res.wsLiters > 0 && (
+                        <div style={{ display: "flex", justifyContent: "space-between", color: "#d97706" }}>
+                          <span>− WS Liters</span>
+                          <span>{fmt(res.wsLiters)} L</span>
+                        </div>
+                      )}
+                      <div style={{ display: "flex", justifyContent: "space-between", color: "#475569" }}>
+                        <span>Retail Liters</span>
+                        <span>{fmt(res.retailLiters)} L</span>
+                      </div>
+                      <div style={{ display: "flex", justifyContent: "space-between", color: "#475569" }}>
+                        <span>× ₱{parseNum(p.price).toFixed(2)}/L</span>
+                        <span></span>
+                      </div>
+                      <div style={{
+                        display: "flex", justifyContent: "space-between",
+                        borderTop: `2px solid ${t.border}`, paddingTop: 6, marginTop: 4,
+                        color: t.color, fontWeight: 900, fontSize: 16,
+                      }}>
+                        <span>= Retail Sales</span>
+                        <span>₱{fmt(res.retailAmount)}</span>
+                      </div>
+                    </div>
+                  </div>
+                )}
+              </div>
+            </div>
+          );
+        })}
+
+        {products.length === 0 && (
+          <div style={{
+            textAlign: "center", padding: "50px 20px", color: "#94a3b8",
+            background: "white", borderRadius: 14, border: "2px dashed #e2e8f0",
+          }}>
+            <div style={{ fontSize: 40, marginBottom: 12 }}>⛽</div>
+            <div style={{ fontWeight: 700, color: "#64748b", marginBottom: 4 }}>No products yet</div>
+            <div style={{ fontSize: 13 }}>Tap + P, + U, or + D above to add a fuel product</div>
+          </div>
+        )}
+
+        {/* ── Final Summary ── */}
+        {products.length > 0 && (
+          <div style={{
+            background: "linear-gradient(135deg, #1e293b 0%, #0f172a 100%)",
+            borderRadius: 16, padding: 18, color: "white",
+            boxShadow: "0 8px 32px rgba(0,0,0,0.2)",
+          }}>
+            <div style={{ fontSize: 16, fontWeight: 800, marginBottom: 14, display: "flex", alignItems: "center", gap: 8 }}>
+              <span>📊</span> Final Summary
+              {name && <span style={{ fontSize: 12, color: "#64748b", fontWeight: 400 }}>— {name}</span>}
+              <button onClick={clearAll} style={{ marginLeft: "auto", background: "rgba(255,255,255,0.1)", border: "none", color: "#94a3b8", padding: "4px 8px", borderRadius: 4, fontSize: 11, cursor: "pointer" }}>Reset</button>
+            </div>
+
+            {/* Per-type retail totals */}
+            {["P", "U", "D"].map((type) => {
+              const grp = allResults.filter((p) => p.type === type);
+              if (!grp.length) return null;
+              const total = grp.reduce((s, p) => s + p.res.retailAmount, 0);
+              const t = TYPES[type];
+              return (
+                <div key={type} style={{
+                  display: "flex", justifyContent: "space-between", alignItems: "center",
+                  padding: "7px 12px", borderRadius: 8, marginBottom: 6,
+                  background: "rgba(255,255,255,0.05)", borderLeft: `4px solid ${t.color}`,
+                }}>
+                  <span style={{ color: t.color, fontWeight: 700, fontSize: 13 }}>
+                    {type} — {t.label}
+                  </span>
+                  <span style={{ fontFamily: "'Courier New', monospace", fontWeight: 700 }}>₱{fmt(total)}</span>
+                </div>
+              );
+            })}
+
+            <SummaryRow label="Products Total" value={grandRetail} color="rgba(255,255,255,0.08)" textColor="#f1f5f9" bold />
+
+            <div style={{ borderTop: "1px solid #334155", margin: "12px 0" }} />
+
+            {/* WS */}
+            <SummaryInput label="Wholesale (WS) Cash" value={summary.ws} sign="+" onChange={(v) => setSummary((s) => ({ ...s, ws: v }))} />
+            <SummaryRow label="After WS" value={afterWS} color="rgba(34,197,94,0.12)" textColor="#86efac" bold />
+
+            <div style={{ borderTop: "1px solid #334155", margin: "12px 0" }} />
+
+            {/* Expenses */}
+            <SummaryInput label="Expenses (Exp.)" value={summary.expenses} sign="−" onChange={(v) => setSummary((s) => ({ ...s, expenses: v }))} />
+            <SummaryRow label="After Expenses" value={afterExp} color="rgba(255,255,255,0.05)" textColor="#cbd5e1" />
+
+            {/* Deposit */}
+            <SummaryInput label="Deposit" value={summary.deposit} sign="−" onChange={(v) => setSummary((s) => ({ ...s, deposit: v }))} />
+            <SummaryRow label="After Deposit" value={afterDep} color="rgba(255,255,255,0.05)" textColor="#cbd5e1" />
+
+            {/* Cash */}
+            <SummaryInput label="Cash on Hand" value={summary.cash} sign="−" onChange={(v) => setSummary((s) => ({ ...s, cash: v }))} />
+
+            {/* Over / Short */}
+            {hasCash && (
+              <div style={{
+                marginTop: 12, borderRadius: 12, padding: 16, textAlign: "center",
+                background: overShort > 0 ? "linear-gradient(135deg,#7f1d1d,#991b1b)"
+                  : overShort < 0 ? "linear-gradient(135deg,#14532d,#166534)"
+                  : "linear-gradient(135deg,#1e3a5f,#1d4ed8)",
+              }}>
+                <div style={{
+                  fontSize: 11, fontWeight: 800, letterSpacing: 2, marginBottom: 4,
+                  color: overShort > 0 ? "#fca5a5" : overShort < 0 ? "#86efac" : "#93c5fd",
+                }}>
+                  {overShort > 0 ? "SHORT" : overShort < 0 ? "OVER" : "BALANCED"}
+                </div>
+                <div style={{ fontSize: 32, fontWeight: 900, fontFamily: "'Courier New', monospace" }}>
+                  {overShort > 0 ? "−" : overShort < 0 ? "+" : ""}₱{fmt(Math.abs(overShort))}
+                </div>
+                <div style={{ fontSize: 12, marginTop: 4, opacity: 0.7 }}>
+                  {overShort > 0
+                    ? "Cash collected is less than expected"
+                    : overShort < 0
+                    ? "Cash collected is more than expected"
+                    : "Cash matches exactly"}
+                </div>
+              </div>
+            )}
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}

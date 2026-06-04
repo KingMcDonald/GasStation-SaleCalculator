@@ -1,4 +1,6 @@
 import { useState, useEffect, useCallback } from "react";
+import jsPDF from "jspdf";
+import html2canvas from "html2canvas";
 
 const STORAGE_KEY = "fuel-calculator-data";
 
@@ -25,6 +27,7 @@ function ReadingInput({ label, value, onChange, placeholder = "000000.00" }) {
       <div style={{ fontSize: 11, color: "#64748b", marginBottom: 3, fontWeight: 700, letterSpacing: 0.5 }}>{label}</div>
       <input
         type="number"
+        inputMode="decimal"
         step="0.01"
         placeholder={placeholder}
         value={value}
@@ -62,6 +65,7 @@ function SummaryInput({ label, value, onChange, sign = "−" }) {
       <div style={{ fontSize: 12, color: "#94a3b8", marginBottom: 4, fontWeight: 600 }}>{sign} {label}</div>
       <input
         type="number"
+        inputMode="decimal"
         step="0.01"
         placeholder="0.00"
         value={value}
@@ -82,6 +86,11 @@ export default function FuelCalculator() {
   const [date, setDate] = useState(new Date().toISOString().slice(0, 10));
   const [products, setProducts] = useState([]);
   const [summary, setSummary] = useState({ ws: "", expenses: "", deposit: "", cash: "" });
+  const [startTime, setStartTime] = useState("");
+  const [endTime, setEndTime] = useState("");
+  const [notes, setNotes] = useState("");
+  const [readingHistory, setReadingHistory] = useState({});
+  const [validationWarnings, setValidationWarnings] = useState([]);
 
   // Persist state to localStorage
   useEffect(() => {
@@ -93,15 +102,48 @@ export default function FuelCalculator() {
         if (data.date !== undefined) setDate(data.date);
         if (data.products?.length) setProducts(data.products);
         if (data.summary) setSummary(data.summary);
+        if (data.startTime) setStartTime(data.startTime);
+        if (data.endTime) setEndTime(data.endTime);
+        if (data.notes) setNotes(data.notes);
       }
     } catch (e) { /* ignore parse errors */ }
   }, []);
 
+  // Load previous readings history
   useEffect(() => {
     try {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify({ name, date, products, summary }));
+      const historyKey = `fuel-history-${date}`;
+      const history = localStorage.getItem(historyKey);
+      if (history) {
+        setReadingHistory(JSON.parse(history));
+      }
+    } catch (e) { /* ignore */ }
+  }, [date]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(STORAGE_KEY, JSON.stringify({ name, date, products, summary, startTime, endTime, notes }));
     } catch (e) { /* ignore storage errors */ }
-  }, [name, date, products, summary]);
+  }, [name, date, products, summary, startTime, endTime, notes]);
+
+  // Save reading history when products change
+  useEffect(() => {
+    try {
+      const history = {};
+      products.forEach((p, pIdx) => {
+        p.readings.forEach((r, rIdx) => {
+          if (r.latest) {
+            const key = `${p.type}-pump-${rIdx}`;
+            history[key] = r.latest;
+          }
+        });
+      });
+      if (Object.keys(history).length > 0) {
+        const historyKey = `fuel-history-${date}`;
+        localStorage.setItem(historyKey, JSON.stringify(history));
+      }
+    } catch (e) { /* ignore */ }
+  }, [products, date]);
 
   // Clear data (for testing/debug)
   useEffect(() => {
@@ -122,29 +164,54 @@ export default function FuelCalculator() {
     }
   }, []);
 
+
   // ─── Product mutations ────────────────────────────────────────────────────
-  const addProduct = (type) =>
+  const addProduct = (type) => {
+    const lastReadingKey = `${type}-pump-0`;
+    const previousValue = readingHistory[lastReadingKey] || "";
     setProducts((prev) => [
       ...prev,
-      { id: uid(), type, price: "", readings: [{ id: uid(), latest: "", previous: "" }], useWS: false, wsLiters: "", wsPrice: "" },
+      { id: uid(), type, price: "", readings: [{ id: uid(), latest: "", previous: previousValue }], useWS: false, wsLiters: "", wsPrice: "" },
     ]);
+  };
 
   const updProd = (pid, field, val) =>
     setProducts((prev) => prev.map((p) => (p.id === pid ? { ...p, [field]: val } : p)));
 
   const removeProd = (pid) => setProducts((prev) => prev.filter((p) => p.id !== pid));
 
-  const addReading = (pid) =>
+  const addReading = (pid) => {
+    const product = products.find(p => p.id === pid);
+    if (!product) return;
+    const pumpIndex = product.readings.length;
+    const lastReadingKey = `${product.type}-pump-${pumpIndex}`;
+    const previousValue = readingHistory[lastReadingKey] || "";
+    
     setProducts((prev) =>
-      prev.map((p) => (p.id === pid ? { ...p, readings: [...p.readings, { id: uid(), latest: "", previous: "" }] } : p))
+      prev.map((p) => (p.id === pid ? { ...p, readings: [...p.readings, { id: uid(), latest: "", previous: previousValue }] } : p))
     );
+  };
 
-  const updReading = (pid, rid, field, val) =>
+  const updReading = (pid, rid, field, val) => {
+    if (field === "latest") {
+      const product = products.find((p) => p.id === pid);
+      if (product) {
+        const reading = product.readings.find((r) => r.id === rid);
+        if (reading && reading.previous && parseNum(val) < parseNum(reading.previous)) {
+          setValidationWarnings([`⚠️ ${TYPES[product.type].label}: Latest (${val}) < Previous (${reading.previous})`]);
+          setTimeout(() => setValidationWarnings([]), 5000);
+        } else {
+          setValidationWarnings([]);
+        }
+      }
+    }
+    
     setProducts((prev) =>
       prev.map((p) =>
         p.id === pid ? { ...p, readings: p.readings.map((r) => (r.id === rid ? { ...r, [field]: val } : r)) } : p
       )
     );
+  };
 
   const removeReading = (pid, rid) =>
     setProducts((prev) =>
@@ -181,6 +248,242 @@ export default function FuelCalculator() {
   const afterDep = afterExp - deposit;
   const overShort = afterDep - cash;
   const hasCash = summary.cash !== "";
+
+  // ─── PDF Generation ────────────────────────────────────────────────────
+  const savePDF = useCallback(() => {
+    if (!name.trim()) {
+      alert("Please enter an operator name before saving");
+      return;
+    }
+
+    if (products.length === 0) {
+      alert("No products to save");
+      return;
+    }
+
+    try {
+      // Helper function to convert hex color to RGB
+      const hexToRgb = (hex) => {
+        const result = /^#?([a-f\d]{2})([a-f\d]{2})([a-f\d]{2})$/i.exec(hex);
+        return result ? [parseInt(result[1], 16), parseInt(result[2], 16), parseInt(result[3], 16)] : [0, 0, 0];
+      };
+
+      // Format date as MM/DD/YYYY
+      const dateObj = new Date(date);
+      const month = String(dateObj.getMonth() + 1).padStart(2, "0");
+      const day = String(dateObj.getDate()).padStart(2, "0");
+      const year = dateObj.getFullYear();
+      const formattedDate = `${month}/${day}/${year}`;
+      const filename = `Reading (${formattedDate}).pdf`;
+
+      // Create PDF document
+      const pdf = new jsPDF({
+        orientation: "portrait",
+        unit: "mm",
+        format: "a4",
+      });
+
+      const pageWidth = pdf.internal.pageSize.getWidth();
+      const pageHeight = pdf.internal.pageSize.getHeight();
+      let yPosition = 15;
+
+      // Helper function for adding text
+      const addText = (text, size = 10, bold = false, color = [0, 0, 0]) => {
+        pdf.setFontSize(size);
+        pdf.setTextColor(...color);
+        pdf.setFont(undefined, bold ? "bold" : "normal");
+        const lines = pdf.splitTextToSize(text, pageWidth - 20);
+        pdf.text(lines, 10, yPosition);
+        yPosition += size * 0.5 * lines.length + 2;
+      };
+
+      // Header Section
+      pdf.setFillColor(30, 41, 59);
+      pdf.rect(0, 0, pageWidth, 30, "F");
+
+      pdf.setFontSize(20);
+      pdf.setTextColor(255, 255, 255);
+      pdf.setFont(undefined, "bold");
+      pdf.text("⛽ FUEL SALES REPORT", 10, 12);
+
+      pdf.setFontSize(10);
+      pdf.text(`Date: ${formattedDate}`, 10, 20);
+      pdf.text(`Operator: ${name}`, 10, 25);
+      
+      if (startTime && endTime) {
+        const duration = Math.round((parseNum(endTime.replace(":", ".")) - parseNum(startTime.replace(":", "."))) * 60) / 60;
+        pdf.setFontSize(9);
+        pdf.text(`Shift: ${startTime} - ${endTime}`, 10, 30);
+      }
+
+      yPosition = 35;
+
+      // Product Sections
+      allResults.forEach((p, index) => {
+        const t = TYPES[p.type];
+        const res = p.res;
+
+        // Check if we need a new page
+        if (yPosition > pageHeight - 50) {
+          pdf.addPage();
+          yPosition = 15;
+        }
+
+        // Product header
+        pdf.setFillColor(...hexToRgb(t.color));
+        pdf.rect(10, yPosition, pageWidth - 20, 8, "F");
+        pdf.setFontSize(12);
+        pdf.setTextColor(255, 255, 255);
+        pdf.setFont(undefined, "bold");
+        pdf.text(`${t.label} (${p.type}) - #${index + 1}`, 12, yPosition + 6);
+        yPosition += 12;
+
+        // Price
+        pdf.setFontSize(10);
+        pdf.setTextColor(0, 0, 0);
+        pdf.setFont(undefined, "normal");
+        addText(`Price per Liter: ₱${parseNum(p.price).toFixed(2)}`);
+
+        // Readings details
+        addText("Pump Readings:", 10, true);
+        res.rows.forEach((r, ri) => {
+          const readingText = `  Pump ${ri + 1}: ${fmt(r.latest)} - ${fmt(r.previous)} = ${fmt(r.diff)} L`;
+          addText(readingText, 9);
+        });
+
+        // Wholesale info if applicable
+        if (p.useWS && res.wsLiters > 0) {
+          addText("", 8);
+          addText("Wholesale Deduction:", 10, true);
+          addText(`  WS Liters: ${fmt(res.wsLiters)} L @ ₱${parseNum(p.wsPrice).toFixed(2)}/L`, 9);
+          addText(`  WS Amount: ₱${fmt(res.wsAmount)}`, 9, true);
+        }
+
+        // Computation section
+        addText("", 8);
+        addText("Computation:", 10, true);
+        addText(`  Total Liters: ${fmt(res.totalLiters)} L`, 9);
+        if (res.wsLiters > 0) {
+          addText(`  Minus WS Liters: ${fmt(res.wsLiters)} L`, 9);
+        }
+        addText(`  Retail Liters: ${fmt(res.retailLiters)} L`, 9);
+        addText(`  Retail Price: ₱${parseNum(p.price).toFixed(2)}/L`, 9);
+        addText(`  ═════════════════════════════`, 9);
+        addText(`  Retail Sales: ₱${fmt(res.retailAmount)}`, 10, true, [16, 185, 129]);
+        yPosition += 6;
+      });
+
+      // Summary Section
+      if (yPosition > pageHeight - 80) {
+        pdf.addPage();
+        yPosition = 15;
+      }
+
+      pdf.setFillColor(30, 41, 59);
+      pdf.rect(10, yPosition, pageWidth - 20, 8, "F");
+      pdf.setFontSize(12);
+      pdf.setTextColor(255, 255, 255);
+      pdf.setFont(undefined, "bold");
+      pdf.text("FINAL SUMMARY", 12, yPosition + 6);
+      yPosition += 12;
+
+      pdf.setFontSize(10);
+      pdf.setTextColor(0, 0, 0);
+      pdf.setFont(undefined, "normal");
+
+      // Per-product type totals
+      ["P", "U", "D"].forEach((type) => {
+        const grp = allResults.filter((p) => p.type === type);
+        if (grp.length) {
+          const total = grp.reduce((s, p) => s + p.res.retailAmount, 0);
+          const typeLabel = TYPES[type].label;
+          pdf.setFont(undefined, "bold");
+          addText(`${type} (${typeLabel}): ₱${fmt(total)}`);
+          pdf.setFont(undefined, "normal");
+        }
+      });
+
+      addText("", 8);
+      pdf.setFont(undefined, "bold");
+      addText(`Products Total: ₱${fmt(grandRetail)}`, 11);
+      pdf.setFont(undefined, "normal");
+      addText("", 8);
+
+      // Additions and Deductions
+      if (summary.ws) {
+        addText(`+ Wholesale (WS): ₱${fmt(ws)}`, 10, true);
+        addText(`  After WS: ₱${fmt(afterWS)}`, 10, true, [34, 197, 94]);
+      }
+
+      addText("", 6);
+
+      if (summary.expenses) {
+        addText(`- Expenses: ₱${fmt(expenses)}`, 10, true);
+        addText(`  After Expenses: ₱${fmt(afterExp)}`, 10, true);
+      }
+
+      addText("", 6);
+
+      if (summary.deposit) {
+        addText(`- Deposit: ₱${fmt(deposit)}`, 10, true);
+        addText(`  After Deposit: ₱${fmt(afterDep)}`, 10, true);
+      }
+
+      addText("", 6);
+
+      if (summary.cash) {
+        addText(`- Cash on Hand: ₱${fmt(cash)}`, 10, true);
+        addText("", 6);
+
+        // Over/Short calculation
+        const statusColor = overShort > 0 ? [220, 38, 38] : overShort < 0 ? [34, 197, 94] : [59, 130, 246];
+        const status = overShort > 0 ? "SHORT" : overShort < 0 ? "OVER" : "BALANCED";
+        pdf.setFillColor(...statusColor);
+        pdf.rect(10, yPosition, pageWidth - 20, 12, "F");
+        pdf.setFontSize(11);
+        pdf.setTextColor(255, 255, 255);
+        pdf.setFont(undefined, "bold");
+        pdf.text(status, 12, yPosition + 5);
+        pdf.setFontSize(16);
+        pdf.text(`${overShort > 0 ? "−" : overShort < 0 ? "+" : ""}₱${fmt(Math.abs(overShort))}`, 12, yPosition + 10);
+        yPosition += 15;
+      }
+
+      // Notes Section
+      if (notes.trim()) {
+        if (yPosition > pageHeight - 50) {
+          pdf.addPage();
+          yPosition = 15;
+        }
+        addText("", 8);
+        pdf.setFillColor(30, 41, 59);
+        pdf.rect(10, yPosition, pageWidth - 20, 8, "F");
+        pdf.setFontSize(12);
+        pdf.setTextColor(255, 255, 255);
+        pdf.setFont(undefined, "bold");
+        pdf.text("📝 NOTES & REMARKS", 12, yPosition + 6);
+        yPosition += 12;
+        pdf.setFontSize(10);
+        pdf.setTextColor(0, 0, 0);
+        pdf.setFont(undefined, "normal");
+        addText(notes);
+      }
+
+      // Footer
+      pdf.setFontSize(8);
+      pdf.setTextColor(150, 150, 150);
+      pdf.setFont(undefined, "normal");
+      const timestamp = new Date().toLocaleString("en-PH");
+      pdf.text(`Generated on ${timestamp}`, 10, pageHeight - 8);
+
+      // Save the PDF
+      pdf.save(filename);
+      alert(`PDF saved as: ${filename}`);
+    } catch (error) {
+      console.error("PDF generation error:", error);
+      alert("Error generating PDF. Please try again.");
+    }
+  }, [name, date, products, allResults, summary, grandRetail, afterWS, afterExp, afterDep, overShort, ws, expenses, deposit, cash, hasCash]);
 
   // ─── Render ───────────────────────────────────────────────────────────────
   return (
@@ -226,6 +529,69 @@ export default function FuelCalculator() {
       </div>
 
       <div style={{ maxWidth: 520, margin: "0 auto", padding: "16px 12px" }}>
+        {/* Time Tracking & Notes */}
+        <div style={{ background: "rgba(255,255,255,0.05)", borderRadius: 10, padding: 12, marginBottom: 16, border: "1px solid #334155" }}>
+          <div style={{ fontSize: 11, color: "#94a3b8", fontWeight: 700, letterSpacing: 1, marginBottom: 10 }}>
+            ⏱️ SHIFT TRACKING & NOTES
+          </div>
+          
+          {/* Time Fields */}
+          <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8, marginBottom: 12 }}>
+            <div>
+              <label style={{ fontSize: 11, color: "#94a3b8", fontWeight: 600, display: "block", marginBottom: 4 }}>Shift Start</label>
+              <input
+                type="time"
+                value={startTime}
+                onChange={(e) => setStartTime(e.target.value)}
+                style={{
+                  width: "100%", padding: "8px 10px", borderRadius: 8,
+                  border: "1.5px solid #334155", background: "#0f172a",
+                  color: "white", fontSize: 12, outline: "none",
+                }}
+              />
+            </div>
+            <div>
+              <label style={{ fontSize: 11, color: "#94a3b8", fontWeight: 600, display: "block", marginBottom: 4 }}>Shift End</label>
+              <input
+                type="time"
+                value={endTime}
+                onChange={(e) => setEndTime(e.target.value)}
+                style={{
+                  width: "100%", padding: "8px 10px", borderRadius: 8,
+                  border: "1.5px solid #334155", background: "#0f172a",
+                  color: "white", fontSize: 12, outline: "none",
+                }}
+              />
+            </div>
+          </div>
+
+          {/* Notes Field */}
+          <div>
+            <label style={{ fontSize: 11, color: "#94a3b8", fontWeight: 600, display: "block", marginBottom: 4 }}>📝 Notes (Expenses, Issues, etc.)</label>
+            <textarea
+              value={notes}
+              onChange={(e) => setNotes(e.target.value)}
+              placeholder="e.g., Tank maintenance - ₱500, Pump repair - ₱1200, Low sales due to holiday..."
+              style={{
+                width: "100%", padding: "10px 12px", borderRadius: 8,
+                border: "1.5px solid #334155", background: "#0f172a",
+                color: "white", fontSize: 12, outline: "none", fontFamily: "inherit",
+                minHeight: "70px", resize: "vertical", boxSizing: "border-box",
+              }}
+            />
+          </div>
+        </div>
+
+        {/* Validation Warnings */}
+        {validationWarnings.length > 0 && (
+          <div style={{
+            background: "#7f1d1d", border: "1.5px solid #fca5a5", borderRadius: 10,
+            padding: 12, marginBottom: 16, color: "#fca5a5", fontSize: 13, fontWeight: 600,
+          }}>
+            {validationWarnings.map((w, i) => <div key={i} style={{ marginBottom: i < validationWarnings.length - 1 ? 6 : 0 }}>{w}</div>)}
+          </div>
+        )}
+
         {/* ── Add Buttons ── */}
         <div style={{ marginBottom: 16 }}>
           <div style={{ fontSize: 11, color: "#94a3b8", fontWeight: 700, letterSpacing: 1, marginBottom: 8 }}>
@@ -521,7 +887,7 @@ export default function FuelCalculator() {
                 marginTop: 12, borderRadius: 12, padding: 16, textAlign: "center",
                 background: overShort > 0 ? "linear-gradient(135deg,#7f1d1d,#991b1b)"
                   : overShort < 0 ? "linear-gradient(135deg,#14532d,#166534)"
-                  : "linear-gradient(135deg,#1e3a5f,#1d4ed8)",
+                    : "linear-gradient(135deg,#1e3a5f,#1d4ed8)",
               }}>
                 <div style={{
                   fontSize: 11, fontWeight: 800, letterSpacing: 2, marginBottom: 4,
@@ -536,11 +902,35 @@ export default function FuelCalculator() {
                   {overShort > 0
                     ? "Cash collected is less than expected"
                     : overShort < 0
-                    ? "Cash collected is more than expected"
-                    : "Cash matches exactly"}
+                      ? "Cash collected is more than expected"
+                      : "Cash matches exactly"}
                 </div>
               </div>
             )}
+
+            {/* Save PDF Button */}
+            <button
+              onClick={savePDF}
+              style={{
+                width: "100%", marginTop: 16, padding: "14px 16px",
+                borderRadius: 10, border: "none",
+                background: "linear-gradient(135deg, #3b82f6 0%, #2563eb 100%)",
+                color: "white", fontSize: 14, fontWeight: 700,
+                cursor: "pointer", transition: "all 0.2s",
+                display: "flex", alignItems: "center", justifyContent: "center", gap: 8,
+              }}
+              onMouseEnter={(e) => {
+                e.currentTarget.style.transform = "scale(1.02)";
+                e.currentTarget.style.boxShadow = "0 8px 20px rgba(59,130,246,0.4)";
+              }}
+              onMouseLeave={(e) => {
+                e.currentTarget.style.transform = "scale(1)";
+                e.currentTarget.style.boxShadow = "none";
+              }}
+            >
+              <span style={{ fontSize: 16 }}>📄</span>
+              Save as PDF
+            </button>
           </div>
         )}
       </div>

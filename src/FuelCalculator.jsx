@@ -208,8 +208,21 @@ export default function FuelCalculator() {
         type: p.type,
         price: p.price,
         total: p.res.retailAmount,
+        readings: p.readings,
+        useWS: p.useWS,
+        wsPrice: p.wsPrice,
+        wsLiters: p.res.wsLiters,
+        wsAmount: p.res.wsAmount,
+        totalLiters: p.res.totalLiters,
+        retailLiters: p.res.retailLiters,
+        retailAmount: p.res.retailAmount,
       })),
       grandTotal: currentGrandRetail,
+      ws: summary.ws,
+      expenses: summary.expenses,
+      deposit: summary.deposit,
+      cash: summary.cash,
+      overShort: parseNum(summary.cash) - currentGrandRetail,
       timestamp: new Date().toISOString(),
     };
 
@@ -217,7 +230,7 @@ export default function FuelCalculator() {
       ...prev,
       [key]: { ...prev[key], [shiftType]: reading }
     }));
-  }, [name, date, products, shiftType, startTime, endTime, notes]);
+  }, [name, date, products, shiftType, startTime, endTime, notes, summary]);
 
   // Clear all data
   const clearAllData = useCallback(() => {
@@ -408,36 +421,36 @@ export default function FuelCalculator() {
         pdf.setFontSize(10);
         pdf.setTextColor(0, 0, 0);
         pdf.setFont(undefined, "normal");
-        addText(`Price per Liter: P ${parseNum(p.price).toFixed(2)}`);
+addText(`Price per Liter: ₱${parseNum(p.price).toFixed(2)}`);
 
-        // Readings details
-        addText("Pump Readings:", 10, true);
-        res.rows.forEach((r, ri) => {
-          const readingText = `  Pump ${ri + 1}: ${fmt(r.latest)} - ${fmt(r.previous)} = ${fmt(r.diff)} L`;
-          addText(readingText, 9);
-        });
+          // Readings details
+          addText("Pump Readings:", 10, true);
+          res.rows.forEach((r, ri) => {
+            const readingText = `  Pump ${ri + 1}: ${fmt(r.latest)} - ${fmt(r.previous)} = ${fmt(r.diff)} L`;
+            addText(readingText, 9);
+          });
 
-        // Wholesale info if applicable
-        if (p.useWS && res.wsLiters > 0) {
+          // Wholesale info if applicable
+          if (p.useWS && res.wsLiters > 0) {
+            addText("", 8);
+            addText("Wholesale Deduction:", 10, true);
+            addText(`  WS Liters: ${fmt(res.wsLiters)} L @ ₱${parseNum(p.wsPrice).toFixed(2)}/L`, 9);
+            addText(`  WS Amount: ₱${fmt(res.wsAmount)}`, 9, true);
+          }
+
+          // Computation section
           addText("", 8);
-          addText("Wholesale Deduction:", 10, true);
-          addText(`  WS Liters: ${fmt(res.wsLiters)} L @ P ${parseNum(p.wsPrice).toFixed(2)}/L`, 9);
-          addText(`  WS Amount: P ${fmt(res.wsAmount)}`, 9, true);
-        }
-
-        // Computation section
-        addText("", 8);
-        addText("Computation:", 10, true);
-        addText(`  Total Liters: ${fmt(res.totalLiters)} L`, 9);
-        if (res.wsLiters > 0) {
-          addText(`  Minus WS Liters: ${fmt(res.wsLiters)} L`, 9);
-        }
-        addText(`  Retail Liters: ${fmt(res.retailLiters)} L`, 9);
-        addText(`  Retail Price: P ${parseNum(p.price).toFixed(2)}/L`, 9);
-        addText(`  -------- Retail Calculation --------`, 9);
-        addText(`  Retail Sales: P ${fmt(res.retailAmount)}`, 10, true, [16, 185, 129]);
-        yPosition += 6;
-      });
+          addText("Computation:", 10, true);
+          addText(`  Total Liters: ${fmt(res.totalLiters)} L`, 9);
+          if (res.wsLiters > 0) {
+            addText(`  Minus WS Liters: ${fmt(res.wsLiters)} L`, 9);
+          }
+          addText(`  Retail Liters: ${fmt(res.retailLiters)} L`, 9);
+          addText(`  Retail Price: ₱${parseNum(p.price).toFixed(2)}/L`, 9);
+          addText(`  -------- Retail Calculation --------`, 9);
+          addText(`  Retail Sales: ₱${fmt(res.retailAmount)}`, 10, true, [16, 185, 129]);
+          yPosition += 6;
+        });
 
       // Summary Section
       if (yPosition > pageHeight - 80) {
@@ -464,54 +477,52 @@ export default function FuelCalculator() {
           const total = grp.reduce((s, p) => s + p.res.retailAmount, 0);
           const typeLabel = TYPES[type].label;
           pdf.setFont(undefined, "bold");
-          addText(`${type} (${typeLabel}): P ${fmt(total)}`);
+          addText(`${type} (${typeLabel}): ₱${fmt(total)}`);
           pdf.setFont(undefined, "normal");
         }
       });
 
       addText("", 8);
       pdf.setFont(undefined, "bold");
-      addText(`Products Total: P ${fmt(grandRetail)}`, 11);
+      addText(`Products Total: ₱${fmt(grandRetail)}`, 11);
       pdf.setFont(undefined, "normal");
       addText("", 8);
 
       // Additions and Deductions
       if (summary.ws) {
-        addText(`+ Wholesale (WS): P ${fmt(ws)}`, 10, true);
-        addText(`  After WS: P ${fmt(afterWS)}`, 10, true, [34, 197, 94]);
+        addText(`+ Wholesale (WS): ₱${fmt(ws)}`, 10, true);
+        addText(`  After WS: ₱${fmt(afterWS)}`, 10, true, [34, 197, 94]);
       }
 
       addText("", 6);
 
       if (summary.expenses) {
-        addText(`- Expenses: P ${fmt(expenses)}`, 10, true);
-        addText(`  After Expenses: P ${fmt(afterExp)}`, 10, true);
+        addText(`- Expenses: ₱${fmt(expenses)}`, 10, true);
+        addText(`  After Expenses: ₱${fmt(afterExp)}`, 10, true);
       }
 
       addText("", 6);
 
       if (summary.deposit) {
-        addText(`- Deposit: P ${fmt(deposit)}`, 10, true);
-        addText(`  After Deposit: P ${fmt(afterDep)}`, 10, true);
+        addText(`- Deposit: ₱${fmt(deposit)}`, 10, true);
+        addText(`  After Deposit: ₱${fmt(afterDep)}`, 10, true);
       }
 
       addText("", 6);
 
       if (summary.cash) {
-        addText(`- Cash on Hand: P ${fmt(cash)}`, 10, true);
+        addText(`- Cash on Hand: ₱${fmt(cash)}`, 10, true);
         addText("", 6);
 
         // Over/Short calculation
         const statusColor = overShort > 0 ? [220, 38, 38] : overShort < 0 ? [34, 197, 94] : [59, 130, 246];
-        const status = overShort > 0 ? "SHORT" : overShort < 0 ? "OVER" : "BALANCED";
+        const statusText = overShort > 0 ? "SHORT" : overShort < 0 ? "OVER" : "BALANCED";
         pdf.setFillColor(...statusColor);
         pdf.rect(10, yPosition, pageWidth - 20, 12, "F");
         pdf.setFontSize(11);
         pdf.setTextColor(255, 255, 255);
         pdf.setFont(undefined, "bold");
-        pdf.text(status, 12, yPosition + 5);
-        pdf.setFontSize(16);
-        pdf.text(`${overShort > 0 ? "-" : overShort < 0 ? "+" : ""}P ${fmt(Math.abs(overShort))}`, 12, yPosition + 10);
+        pdf.text(`${statusText}: ₱${fmt(Math.abs(overShort))}`, 12, yPosition + 7);
         yPosition += 15;
       }
 
@@ -597,7 +608,7 @@ export default function FuelCalculator() {
         yPosition += 10;
 
         byYearMonth[yearMonth].sort((a, b) => parseInt(b.day) - parseInt(a.day)).forEach((entry) => {
-          if (yPosition > pageHeight - 30) {
+          if (yPosition > pageHeight - 40) {
             pdf.addPage();
             yPosition = 15;
           }
@@ -606,6 +617,7 @@ export default function FuelCalculator() {
           const dateObj = new Date(dateKey);
           const displayDate = dateObj.toLocaleDateString("en-PH", { weekday: "short", month: "short", day: "numeric" });
 
+          // Date header
           pdf.setFontSize(10);
           pdf.setTextColor(0, 0, 0);
           pdf.setFont(undefined, "bold");
@@ -617,35 +629,56 @@ export default function FuelCalculator() {
             const am = readings.AM;
             pdf.setFontSize(9);
             pdf.setFont(undefined, "normal");
+            pdf.setTextColor(60, 60, 60);
+            pdf.text(`🌅 AM (${am.startTime || "—"} to ${am.endTime || "—"}) | ${am.operator}`, 16, yPosition);
+            yPosition += 4;
             pdf.setTextColor(100, 100, 100);
-            pdf.text(`🌅 AM (${am.startTime || "—"} to ${am.endTime || "—"}) | ${am.operator} | ₱${fmt(am.grandTotal)}`, 14, yPosition);
+            pdf.text(`   Products Total: ₱${fmt(am.grandTotal)}`, 20, yPosition);
+            if (am.overShort !== undefined) {
+              const status = am.overShort > 0 ? "SHORT" : am.overShort < 0 ? "OVER" : "BALANCED";
+              pdf.text(`   ${status}: ₱${fmt(Math.abs(am.overShort))}`, 20, yPosition + 4);
+              yPosition += 4;
+            }
+            yPosition += 6;
           } else {
             pdf.setFontSize(9);
             pdf.setTextColor(220, 38, 38);
             pdf.setFont(undefined, "bold");
-            pdf.text(`⚠ AM: MISSING READING`, 14, yPosition);
+            pdf.text(`⚠ AM: MISSING READING`, 16, yPosition);
+            yPosition += 6;
           }
-          yPosition += 5;
 
           // PM shift
           if (readings.PM) {
             const pm = readings.PM;
             pdf.setFontSize(9);
             pdf.setFont(undefined, "normal");
+            pdf.setTextColor(60, 60, 60);
+            pdf.text(`🌆 PM (${pm.startTime || "—"} to ${pm.endTime || "—"}) | ${pm.operator}`, 16, yPosition);
+            yPosition += 4;
             pdf.setTextColor(100, 100, 100);
-            pdf.text(`🌆 PM (${pm.startTime || "—"} to ${pm.endTime || "—"}) | ${pm.operator} | ₱${fmt(pm.grandTotal)}`, 14, yPosition);
+            pdf.text(`   Products Total: ₱${fmt(pm.grandTotal)}`, 20, yPosition);
+            if (pm.overShort !== undefined) {
+              const status = pm.overShort > 0 ? "SHORT" : pm.overShort < 0 ? "OVER" : "BALANCED";
+              pdf.text(`   ${status}: ₱${fmt(Math.abs(pm.overShort))}`, 20, yPosition + 4);
+              yPosition += 4;
+            }
+            yPosition += 6;
           } else {
             pdf.setFontSize(9);
             pdf.setTextColor(220, 38, 38);
             pdf.setFont(undefined, "bold");
-            pdf.text(`⚠ PM: MISSING READING`, 14, yPosition);
+            pdf.text(`⚠ PM: MISSING READING`, 16, yPosition);
+            yPosition += 6;
           }
-          yPosition += 7;
+
+          yPosition += 2;
         });
       });
 
       pdf.setFontSize(8);
       pdf.setTextColor(150, 150, 150);
+      pdf.setFont(undefined, "normal");
       pdf.text(`Generated on ${new Date().toLocaleString("en-PH")}`, 10, pageHeight - 8);
 
       pdf.save(`Readings-History-${new Date().toISOString().slice(0, 10)}.pdf`);
@@ -693,7 +726,11 @@ export default function FuelCalculator() {
       pdf.setTextColor(255, 255, 255);
       pdf.text(`Date: ${reading.dateFormatted}`, 10, 20);
       pdf.text(`Operator: ${reading.operator}`, 10, 25);
-      pdf.text(`Shift: ${reading.shift}`, 10, 30);
+
+      if (reading.startTime && reading.endTime) {
+        pdf.setFontSize(9);
+        pdf.text(`Shift: ${reading.startTime} - ${reading.endTime}`, 10, 30);
+      }
 
       yPosition = 35;
 
@@ -718,13 +755,41 @@ export default function FuelCalculator() {
           pdf.setTextColor(0, 0, 0);
           pdf.setFont(undefined, "normal");
           addText(`Price per Liter: ₱${parseNum(p.price).toFixed(2)}`);
-          addText(`Retail Sales: ₱${fmt(p.total)}`, 10, true, [16, 185, 129]);
+
+          // Pump readings
+          addText("Pump Readings:", 10, true);
+          if (p.readings) {
+            p.readings.forEach((r, ri) => {
+              const readingText = `  Pump ${ri + 1}: ${fmt(r.latest)} - ${fmt(r.previous)} = ${fmt(r.latest - r.previous)} L`;
+              addText(readingText, 9);
+            });
+          }
+
+          // Wholesale info if applicable
+          if (p.useWS && p.wsLiters > 0) {
+            addText("", 8);
+            addText("Wholesale Deduction:", 10, true);
+            addText(`  WS Liters: ${fmt(p.wsLiters)} L @ ₱${parseNum(p.wsPrice).toFixed(2)}/L`, 9);
+            addText(`  WS Amount: ₱${fmt(p.wsAmount)}`, 9, true);
+          }
+
+          // Computation section
+          addText("", 8);
+          addText("Computation:", 10, true);
+          addText(`  Total Liters: ${fmt(p.totalLiters || p.total / parseNum(p.price) || 0)} L`, 9);
+          if (p.wsLiters > 0) {
+            addText(`  Minus WS Liters: ${fmt(p.wsLiters)} L`, 9);
+          }
+          addText(`  Retail Liters: ${fmt(p.retailLiters || p.totalLiters)} L`, 9);
+          addText(`  Retail Price: ₱${parseNum(p.price).toFixed(2)}/L`, 9);
+          addText(`  -------- Retail Calculation --------`, 9);
+          addText(`  Retail Sales: ₱${fmt(p.retailAmount || p.total)}`, 10, true, [16, 185, 129]);
           yPosition += 6;
         });
       }
 
       // Summary Section
-      if (yPosition > pageHeight - 50) {
+      if (yPosition > pageHeight - 80) {
         pdf.addPage();
         yPosition = 15;
       }
@@ -740,7 +805,69 @@ export default function FuelCalculator() {
       pdf.setFontSize(10);
       pdf.setTextColor(0, 0, 0);
       pdf.setFont(undefined, "normal");
-      addText(`Products Total: ₱${fmt(reading.grandTotal)}`, 11, true);
+
+      // Per-product type totals
+      ["P", "U", "D"].forEach((type) => {
+        const grp = (reading.products || []).filter((p) => p.type === type);
+        if (grp.length) {
+          const total = grp.reduce((s, p) => s + (p.retailAmount || p.total), 0);
+          const typeLabel = TYPES[type].label;
+          pdf.setFont(undefined, "bold");
+          addText(`${type} (${typeLabel}): ₱${fmt(total)}`);
+          pdf.setFont(undefined, "normal");
+        }
+      });
+
+      addText("", 8);
+      pdf.setFont(undefined, "bold");
+      addText(`Products Total: ₱${fmt(reading.grandTotal)}`, 11);
+      pdf.setFont(undefined, "normal");
+      addText("", 8);
+
+      // Additions and Deductions
+      const ws = parseNum(reading.ws || 0);
+      const expenses = parseNum(reading.expenses || 0);
+      const deposit = parseNum(reading.deposit || 0);
+      const cash = parseNum(reading.cash || 0);
+      const grandTotal = reading.grandTotal || 0;
+      const overShort = (reading.overShort !== undefined) ? reading.overShort : (cash - grandTotal);
+
+      if (ws > 0) {
+        addText(`+ Wholesale (WS): ₱${fmt(ws)}`, 10, true);
+        addText(`  After WS: ₱${fmt(grandTotal + ws)}`, 10, true, [34, 197, 94]);
+      }
+
+      addText("", 6);
+
+      if (expenses > 0) {
+        addText(`- Expenses: ₱${fmt(expenses)}`, 10, true);
+        addText(`  After Expenses: ₱${fmt(grandTotal + ws - expenses)}`, 10, true);
+      }
+
+      addText("", 6);
+
+      if (deposit > 0) {
+        addText(`- Deposit: ₱${fmt(deposit)}`, 10, true);
+        addText(`  After Deposit: ₱${fmt(grandTotal + ws - expenses - deposit)}`, 10, true);
+      }
+
+      addText("", 6);
+
+      if (cash > 0) {
+        addText(`- Cash on Hand: ₱${fmt(cash)}`, 10, true);
+        addText("", 6);
+
+        // Over/Short calculation
+        const statusColor = overShort > 0 ? [220, 38, 38] : overShort < 0 ? [34, 197, 94] : [59, 130, 246];
+        const statusText = overShort > 0 ? "SHORT" : overShort < 0 ? "OVER" : "BALANCED";
+        pdf.setFillColor(...statusColor);
+        pdf.rect(10, yPosition, pageWidth - 20, 12, "F");
+        pdf.setFontSize(11);
+        pdf.setTextColor(255, 255, 255);
+        pdf.setFont(undefined, "bold");
+        pdf.text(`${statusText}: ₱${fmt(Math.abs(overShort))}`, 12, yPosition + 7);
+        yPosition += 15;
+      }
 
       // Notes Section
       if (reading.notes && reading.notes.trim()) {
@@ -766,7 +893,8 @@ export default function FuelCalculator() {
       pdf.setFontSize(8);
       pdf.setTextColor(150, 150, 150);
       pdf.setFont(undefined, "normal");
-      pdf.text(`Generated on ${new Date().toLocaleString("en-PH")}`, 10, pageHeight - 8);
+      const timestamp = new Date().toLocaleString("en-PH");
+      pdf.text(`Generated on ${timestamp}`, 10, pageHeight - 8);
 
       // Save the PDF with timestamp
       const filename = `${reading.operator}-${reading.dateFormatted.replace(/\//g, "-")}-${reading.shift}.pdf`;
@@ -869,57 +997,59 @@ export default function FuelCalculator() {
             )}
           </div>
         </div>
-        <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
+        <div className="operator-section" style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
           <input
             aria-label="Operator name"
             placeholder="Operator name (e.g. King/JR)"
             value={name}
             onChange={(e) => setName(e.target.value)}
             style={{
-              flex: 1, padding: "8px 12px", borderRadius: 8,
+              flex: 1, minWidth: 150, padding: "8px 12px", borderRadius: 8,
               border: "1.5px solid #334155", background: "#0f172a",
               color: "white", fontSize: 13, outline: "none",
             }}
           />
 
-          {/* AM/PM Shift Selector */}
-          <div style={{ display: "flex", gap: 4, background: "#0f172a", padding: 4, borderRadius: 8, border: "1px solid #334155" }}>
-            <button
-              onClick={() => setShiftType("AM")}
+          {/* AM/PM Shift Selector & Date - responsive wrapper */}
+          <div className="operator-controls" style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
+            <div style={{ display: "flex", gap: 4, background: "#0f172a", padding: 4, borderRadius: 8, border: "1px solid #334155" }}>
+              <button
+                onClick={() => setShiftType("AM")}
+                style={{
+                  padding: "8px 14px", minWidth: 44, borderRadius: 6, border: "none",
+                  background: shiftType === "AM" ? "#3b82f6" : "transparent",
+                  color: shiftType === "AM" ? "white" : "#94a3b8",
+                  fontSize: 12, fontWeight: shiftType === "AM" ? 700 : 500,
+                  cursor: "pointer", transition: "all 0.2s",
+                }}
+              >
+                AM
+              </button>
+              <button
+                onClick={() => setShiftType("PM")}
+                style={{
+                  padding: "8px 14px", minWidth: 44, borderRadius: 6, border: "none",
+                  background: shiftType === "PM" ? "#3b82f6" : "transparent",
+                  color: shiftType === "PM" ? "white" : "#94a3b8",
+                  fontSize: 12, fontWeight: shiftType === "PM" ? 700 : 500,
+                  cursor: "pointer", transition: "all 0.2s",
+                }}
+              >
+                PM
+              </button>
+            </div>
+
+            <input
+              type="date"
+              value={date}
+              onChange={(e) => setDate(e.target.value)}
               style={{
-                padding: "6px 14px", borderRadius: 6, border: "none",
-                background: shiftType === "AM" ? "#3b82f6" : "transparent",
-                color: shiftType === "AM" ? "white" : "#94a3b8",
-                fontSize: 12, fontWeight: shiftType === "AM" ? 700 : 500,
-                cursor: "pointer", transition: "all 0.2s",
+                minWidth: 130, padding: "8px 10px", borderRadius: 8,
+                border: "1.5px solid #334155", background: "#0f172a",
+                color: "white", fontSize: 13, outline: "none",
               }}
-            >
-              AM
-            </button>
-            <button
-              onClick={() => setShiftType("PM")}
-              style={{
-                padding: "6px 14px", borderRadius: 6, border: "none",
-                background: shiftType === "PM" ? "#3b82f6" : "transparent",
-                color: shiftType === "PM" ? "white" : "#94a3b8",
-                fontSize: 12, fontWeight: shiftType === "PM" ? 700 : 500,
-                cursor: "pointer", transition: "all 0.2s",
-              }}
-            >
-              PM
-            </button>
+            />
           </div>
-
-          <input
-            type="date"
-            value={date}
-            onChange={(e) => setDate(e.target.value)}
-            style={{
-              padding: "8px 10px", borderRadius: 8,
-              border: "1.5px solid #334155", background: "#0f172a",
-              color: "white", fontSize: 13, outline: "none",
-            }}
-          />
         </div>
       </div>
 

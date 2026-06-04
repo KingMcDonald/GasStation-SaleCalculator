@@ -340,6 +340,9 @@ export default function FuelCalculator() {
       return;
     }
 
+    // Auto-save to reading history
+    saveReadingToDatabase();
+
     try {
       // Helper function to convert hex color to RGB
       const hexToRgb = (hex) => {
@@ -560,7 +563,7 @@ addText(`Price per Liter: ₱${parseNum(p.price).toFixed(2)}`);
       console.error("PDF generation error:", error);
       alert("Error generating PDF. Please try again.");
     }
-  }, [name, date, products, allResults, summary, grandRetail, afterWS, afterExp, afterDep, overShort, ws, expenses, deposit, cash, hasCash]);
+  }, [name, date, products, allResults, summary, grandRetail, afterWS, afterExp, afterDep, overShort, ws, expenses, deposit, cash, hasCash, saveReadingToDatabase]);
 
   // Export readings history as PDF
   const exportReadingsHistory = useCallback(() => {

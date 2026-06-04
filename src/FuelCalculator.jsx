@@ -84,6 +84,7 @@ function SummaryInput({ label, value, onChange, sign = "−" }) {
 export default function FuelCalculator() {
   const [name, setName] = useState("");
   const [date, setDate] = useState(new Date().toISOString().slice(0, 10));
+  const [shiftType, setShiftType] = useState("AM");
   const [products, setProducts] = useState([]);
   const [summary, setSummary] = useState({ ws: "", expenses: "", deposit: "", cash: "" });
   const [startTime, setStartTime] = useState("");
@@ -162,13 +163,38 @@ export default function FuelCalculator() {
     } catch (e) { /* ignore */ }
   }, [readingsDB]);
 
+  // Compute ──────────────────────────────────────────────────────────────
+  const computeProd = (p) => {
+    const price = parseNum(p.price);
+    const wsLiters = parseNum(p.wsLiters);
+    const wsPrice = parseNum(p.wsPrice);
+    let totalLiters = 0;
+    const rows = p.readings.map((r) => {
+      const latest = parseNum(r.latest);
+      const prev = parseNum(r.previous);
+      const diff = latest - prev;
+      totalLiters += diff;
+      return { ...r, diff, latest, prev };
+    });
+    const retailLiters = p.useWS ? totalLiters - wsLiters : totalLiters;
+    const retailAmount = retailLiters * price;
+    const wsAmount = wsLiters * wsPrice;
+    return { totalLiters, retailLiters, retailAmount, wsLiters, wsAmount, rows };
+  };
+
+  const allResults = products.map((p) => ({ ...p, res: computeProd(p) }));
+  const grandRetail = allResults.reduce((s, p) => s + p.res.retailAmount, 0);
+
   // Save current reading to database when completed
   const saveReadingToDatabase = useCallback(() => {
     if (!name.trim() || products.length === 0) return;
 
     const [year, month, day] = date.split("-");
     const key = `${year}-${month}-${day}`;
-    const shiftType = startTime && parseNum(startTime.replace(":", ".")) < 12 ? "AM" : "PM";
+
+    // Recompute for current state
+    const currentResults = products.map((p) => ({ ...p, res: computeProd(p) }));
+    const currentGrandRetail = currentResults.reduce((s, p) => s + p.res.retailAmount, 0);
 
     const reading = {
       operator: name,
@@ -178,12 +204,12 @@ export default function FuelCalculator() {
       startTime,
       endTime,
       notes,
-      products: allResults.map(p => ({
+      products: currentResults.map(p => ({
         type: p.type,
         price: p.price,
         total: p.res.retailAmount,
       })),
-      grandTotal: grandRetail,
+      grandTotal: currentGrandRetail,
       timestamp: new Date().toISOString(),
     };
 
@@ -191,7 +217,7 @@ export default function FuelCalculator() {
       ...prev,
       [key]: { ...prev[key], [shiftType]: reading }
     }));
-  }, [name, date, products, allResults, grandRetail, startTime, endTime, notes]);
+  }, [name, date, products, shiftType, startTime, endTime, notes]);
 
   // Clear all data
   const clearAllData = useCallback(() => {
@@ -279,27 +305,6 @@ export default function FuelCalculator() {
       prev.map((p) => (p.id === pid ? { ...p, readings: p.readings.filter((r) => r.id !== rid) } : p))
     );
 
-  // ─── Compute ──────────────────────────────────────────────────────────────
-  const computeProd = (p) => {
-    const price = parseNum(p.price);
-    const wsLiters = parseNum(p.wsLiters);
-    const wsPrice = parseNum(p.wsPrice);
-    let totalLiters = 0;
-    const rows = p.readings.map((r) => {
-      const latest = parseNum(r.latest);
-      const prev = parseNum(r.previous);
-      const diff = latest - prev;
-      totalLiters += diff;
-      return { ...r, diff, latest, prev };
-    });
-    const retailLiters = p.useWS ? totalLiters - wsLiters : totalLiters;
-    const retailAmount = retailLiters * price;
-    const wsAmount = wsLiters * wsPrice;
-    return { totalLiters, retailLiters, retailAmount, wsLiters, wsAmount, rows };
-  };
-
-  const allResults = products.map((p) => ({ ...p, res: computeProd(p) }));
-  const grandRetail = allResults.reduce((s, p) => s + p.res.retailAmount, 0);
   const ws = parseNum(summary.ws);
   const expenses = parseNum(summary.expenses);
   const deposit = parseNum(summary.deposit);
@@ -365,7 +370,7 @@ export default function FuelCalculator() {
       pdf.setFontSize(20);
       pdf.setTextColor(255, 255, 255);
       pdf.setFont(undefined, "bold");
-      pdf.text("⛽ FUEL SALES REPORT", 10, 12);
+      pdf.text("FUEL SALES REPORT", 10, 12);
 
       pdf.setFontSize(10);
       pdf.text(`Date: ${formattedDate}`, 10, 20);
@@ -403,7 +408,7 @@ export default function FuelCalculator() {
         pdf.setFontSize(10);
         pdf.setTextColor(0, 0, 0);
         pdf.setFont(undefined, "normal");
-        addText(`Price per Liter: ₱${parseNum(p.price).toFixed(2)}`);
+        addText(`Price per Liter: P ${parseNum(p.price).toFixed(2)}`);
 
         // Readings details
         addText("Pump Readings:", 10, true);
@@ -416,8 +421,8 @@ export default function FuelCalculator() {
         if (p.useWS && res.wsLiters > 0) {
           addText("", 8);
           addText("Wholesale Deduction:", 10, true);
-          addText(`  WS Liters: ${fmt(res.wsLiters)} L @ ₱${parseNum(p.wsPrice).toFixed(2)}/L`, 9);
-          addText(`  WS Amount: ₱${fmt(res.wsAmount)}`, 9, true);
+          addText(`  WS Liters: ${fmt(res.wsLiters)} L @ P ${parseNum(p.wsPrice).toFixed(2)}/L`, 9);
+          addText(`  WS Amount: P ${fmt(res.wsAmount)}`, 9, true);
         }
 
         // Computation section
@@ -428,9 +433,9 @@ export default function FuelCalculator() {
           addText(`  Minus WS Liters: ${fmt(res.wsLiters)} L`, 9);
         }
         addText(`  Retail Liters: ${fmt(res.retailLiters)} L`, 9);
-        addText(`  Retail Price: ₱${parseNum(p.price).toFixed(2)}/L`, 9);
-        addText(`  ═════════════════════════════`, 9);
-        addText(`  Retail Sales: ₱${fmt(res.retailAmount)}`, 10, true, [16, 185, 129]);
+        addText(`  Retail Price: P ${parseNum(p.price).toFixed(2)}/L`, 9);
+        addText(`  -------- Retail Calculation --------`, 9);
+        addText(`  Retail Sales: P ${fmt(res.retailAmount)}`, 10, true, [16, 185, 129]);
         yPosition += 6;
       });
 
@@ -459,41 +464,41 @@ export default function FuelCalculator() {
           const total = grp.reduce((s, p) => s + p.res.retailAmount, 0);
           const typeLabel = TYPES[type].label;
           pdf.setFont(undefined, "bold");
-          addText(`${type} (${typeLabel}): ₱${fmt(total)}`);
+          addText(`${type} (${typeLabel}): P ${fmt(total)}`);
           pdf.setFont(undefined, "normal");
         }
       });
 
       addText("", 8);
       pdf.setFont(undefined, "bold");
-      addText(`Products Total: ₱${fmt(grandRetail)}`, 11);
+      addText(`Products Total: P ${fmt(grandRetail)}`, 11);
       pdf.setFont(undefined, "normal");
       addText("", 8);
 
       // Additions and Deductions
       if (summary.ws) {
-        addText(`+ Wholesale (WS): ₱${fmt(ws)}`, 10, true);
-        addText(`  After WS: ₱${fmt(afterWS)}`, 10, true, [34, 197, 94]);
+        addText(`+ Wholesale (WS): P ${fmt(ws)}`, 10, true);
+        addText(`  After WS: P ${fmt(afterWS)}`, 10, true, [34, 197, 94]);
       }
 
       addText("", 6);
 
       if (summary.expenses) {
-        addText(`- Expenses: ₱${fmt(expenses)}`, 10, true);
-        addText(`  After Expenses: ₱${fmt(afterExp)}`, 10, true);
+        addText(`- Expenses: P ${fmt(expenses)}`, 10, true);
+        addText(`  After Expenses: P ${fmt(afterExp)}`, 10, true);
       }
 
       addText("", 6);
 
       if (summary.deposit) {
-        addText(`- Deposit: ₱${fmt(deposit)}`, 10, true);
-        addText(`  After Deposit: ₱${fmt(afterDep)}`, 10, true);
+        addText(`- Deposit: P ${fmt(deposit)}`, 10, true);
+        addText(`  After Deposit: P ${fmt(afterDep)}`, 10, true);
       }
 
       addText("", 6);
 
       if (summary.cash) {
-        addText(`- Cash on Hand: ₱${fmt(cash)}`, 10, true);
+        addText(`- Cash on Hand: P ${fmt(cash)}`, 10, true);
         addText("", 6);
 
         // Over/Short calculation
@@ -506,7 +511,7 @@ export default function FuelCalculator() {
         pdf.setFont(undefined, "bold");
         pdf.text(status, 12, yPosition + 5);
         pdf.setFontSize(16);
-        pdf.text(`${overShort > 0 ? "−" : overShort < 0 ? "+" : ""}₱${fmt(Math.abs(overShort))}`, 12, yPosition + 10);
+        pdf.text(`${overShort > 0 ? "-" : overShort < 0 ? "+" : ""}P ${fmt(Math.abs(overShort))}`, 12, yPosition + 10);
         yPosition += 15;
       }
 
@@ -522,7 +527,7 @@ export default function FuelCalculator() {
         pdf.setFontSize(12);
         pdf.setTextColor(255, 255, 255);
         pdf.setFont(undefined, "bold");
-        pdf.text("📝 NOTES & REMARKS", 12, yPosition + 6);
+        pdf.text("NOTES & REMARKS", 12, yPosition + 6);
         yPosition += 12;
         pdf.setFontSize(10);
         pdf.setTextColor(0, 0, 0);
@@ -650,6 +655,128 @@ export default function FuelCalculator() {
       alert("Error exporting readings");
     }
   }, [readingsDB]);
+
+  // Download individual reading as PDF
+  const downloadReadingPDF = useCallback((reading) => {
+    if (!reading) return;
+
+    try {
+      const hexToRgb = (hex) => {
+        const result = /^#?([a-f\d]{2})([a-f\d]{2})([a-f\d]{2})$/i.exec(hex);
+        return result ? [parseInt(result[1], 16), parseInt(result[2], 16), parseInt(result[3], 16)] : [0, 0, 0];
+      };
+
+      const pdf = new jsPDF({ orientation: "portrait", unit: "mm", format: "a4" });
+      const pageWidth = pdf.internal.pageSize.getWidth();
+      const pageHeight = pdf.internal.pageSize.getHeight();
+      let yPosition = 15;
+
+      const addText = (text, size = 10, bold = false, color = [0, 0, 0]) => {
+        pdf.setFontSize(size);
+        pdf.setTextColor(...color);
+        pdf.setFont(undefined, bold ? "bold" : "normal");
+        const lines = pdf.splitTextToSize(text, pageWidth - 20);
+        pdf.text(lines, 10, yPosition);
+        yPosition += size * 0.5 * lines.length + 2;
+      };
+
+      // Header Section
+      pdf.setFillColor(30, 41, 59);
+      pdf.rect(0, 0, pageWidth, 30, "F");
+
+      pdf.setFontSize(20);
+      pdf.setTextColor(255, 255, 255);
+      pdf.setFont(undefined, "bold");
+      pdf.text("FUEL SALES REPORT", 10, 12);
+
+      pdf.setFontSize(10);
+      pdf.setTextColor(255, 255, 255);
+      pdf.text(`Date: ${reading.dateFormatted}`, 10, 20);
+      pdf.text(`Operator: ${reading.operator}`, 10, 25);
+      pdf.text(`Shift: ${reading.shift}`, 10, 30);
+
+      yPosition = 35;
+
+      // Product Sections
+      if (reading.products && reading.products.length > 0) {
+        reading.products.forEach((p, index) => {
+          if (yPosition > pageHeight - 50) {
+            pdf.addPage();
+            yPosition = 15;
+          }
+
+          const t = TYPES[p.type];
+          pdf.setFillColor(...hexToRgb(t.color));
+          pdf.rect(10, yPosition, pageWidth - 20, 8, "F");
+          pdf.setFontSize(12);
+          pdf.setTextColor(255, 255, 255);
+          pdf.setFont(undefined, "bold");
+          pdf.text(`${t.label} (${p.type}) - #${index + 1}`, 12, yPosition + 6);
+          yPosition += 12;
+
+          pdf.setFontSize(10);
+          pdf.setTextColor(0, 0, 0);
+          pdf.setFont(undefined, "normal");
+          addText(`Price per Liter: ₱${parseNum(p.price).toFixed(2)}`);
+          addText(`Retail Sales: ₱${fmt(p.total)}`, 10, true, [16, 185, 129]);
+          yPosition += 6;
+        });
+      }
+
+      // Summary Section
+      if (yPosition > pageHeight - 50) {
+        pdf.addPage();
+        yPosition = 15;
+      }
+
+      pdf.setFillColor(30, 41, 59);
+      pdf.rect(10, yPosition, pageWidth - 20, 8, "F");
+      pdf.setFontSize(12);
+      pdf.setTextColor(255, 255, 255);
+      pdf.setFont(undefined, "bold");
+      pdf.text("FINAL SUMMARY", 12, yPosition + 6);
+      yPosition += 12;
+
+      pdf.setFontSize(10);
+      pdf.setTextColor(0, 0, 0);
+      pdf.setFont(undefined, "normal");
+      addText(`Products Total: ₱${fmt(reading.grandTotal)}`, 11, true);
+
+      // Notes Section
+      if (reading.notes && reading.notes.trim()) {
+        if (yPosition > pageHeight - 50) {
+          pdf.addPage();
+          yPosition = 15;
+        }
+        addText("", 8);
+        pdf.setFillColor(30, 41, 59);
+        pdf.rect(10, yPosition, pageWidth - 20, 8, "F");
+        pdf.setFontSize(12);
+        pdf.setTextColor(255, 255, 255);
+        pdf.setFont(undefined, "bold");
+        pdf.text("NOTES & REMARKS", 12, yPosition + 6);
+        yPosition += 12;
+        pdf.setFontSize(10);
+        pdf.setTextColor(0, 0, 0);
+        pdf.setFont(undefined, "normal");
+        addText(reading.notes);
+      }
+
+      // Footer
+      pdf.setFontSize(8);
+      pdf.setTextColor(150, 150, 150);
+      pdf.setFont(undefined, "normal");
+      pdf.text(`Generated on ${new Date().toLocaleString("en-PH")}`, 10, pageHeight - 8);
+
+      // Save the PDF with timestamp
+      const filename = `${reading.operator}-${reading.dateFormatted.replace(/\//g, "-")}-${reading.shift}.pdf`;
+      pdf.save(filename);
+    } catch (error) {
+      console.error("Error downloading reading:", error);
+      alert("Error downloading reading PDF");
+    }
+  }, []);
+
   return (
     <div style={{ fontFamily: "'Segoe UI', system-ui, sans-serif", background: "#f0f4f8", minHeight: "100vh", paddingBottom: 40 }}>
       {/* ── Header ── */}
@@ -742,7 +869,7 @@ export default function FuelCalculator() {
             )}
           </div>
         </div>
-        <div style={{ display: "flex", gap: 8 }}>
+        <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
           <input
             aria-label="Operator name"
             placeholder="Operator name (e.g. King/JR)"
@@ -754,6 +881,35 @@ export default function FuelCalculator() {
               color: "white", fontSize: 13, outline: "none",
             }}
           />
+
+          {/* AM/PM Shift Selector */}
+          <div style={{ display: "flex", gap: 4, background: "#0f172a", padding: 4, borderRadius: 8, border: "1px solid #334155" }}>
+            <button
+              onClick={() => setShiftType("AM")}
+              style={{
+                padding: "6px 14px", borderRadius: 6, border: "none",
+                background: shiftType === "AM" ? "#3b82f6" : "transparent",
+                color: shiftType === "AM" ? "white" : "#94a3b8",
+                fontSize: 12, fontWeight: shiftType === "AM" ? 700 : 500,
+                cursor: "pointer", transition: "all 0.2s",
+              }}
+            >
+              AM
+            </button>
+            <button
+              onClick={() => setShiftType("PM")}
+              style={{
+                padding: "6px 14px", borderRadius: 6, border: "none",
+                background: shiftType === "PM" ? "#3b82f6" : "transparent",
+                color: shiftType === "PM" ? "white" : "#94a3b8",
+                fontSize: 12, fontWeight: shiftType === "PM" ? 700 : 500,
+                cursor: "pointer", transition: "all 0.2s",
+              }}
+            >
+              PM
+            </button>
+          </div>
+
           <input
             type="date"
             value={date}
@@ -1263,6 +1419,7 @@ export default function FuelCalculator() {
 
                                     {/* AM Shift */}
                                     <div
+                                      onClick={() => readings.AM && downloadReadingPDF(readings.AM)}
                                       style={{
                                         background: readings.AM ? "#1e293b" : "#7f1d1d",
                                         border: readings.AM ? "1px solid #334155" : "1px solid #fca5a5",
@@ -1271,6 +1428,20 @@ export default function FuelCalculator() {
                                         marginBottom: 8,
                                         fontSize: 12,
                                         color: readings.AM ? "#e2e8f0" : "#fca5a5",
+                                        cursor: readings.AM ? "pointer" : "default",
+                                        transition: "all 0.2s",
+                                      }}
+                                      onMouseEnter={(e) => {
+                                        if (readings.AM) {
+                                          e.target.style.background = "#334155";
+                                          e.target.style.borderColor = "#64748b";
+                                        }
+                                      }}
+                                      onMouseLeave={(e) => {
+                                        if (readings.AM) {
+                                          e.target.style.background = "#1e293b";
+                                          e.target.style.borderColor = "#334155";
+                                        }
                                       }}
                                     >
                                       <div style={{ fontWeight: 600 }}>
@@ -1285,6 +1456,7 @@ export default function FuelCalculator() {
 
                                     {/* PM Shift */}
                                     <div
+                                      onClick={() => readings.PM && downloadReadingPDF(readings.PM)}
                                       style={{
                                         background: readings.PM ? "#1e293b" : "#7f1d1d",
                                         border: readings.PM ? "1px solid #334155" : "1px solid #fca5a5",
@@ -1292,6 +1464,20 @@ export default function FuelCalculator() {
                                         padding: 8,
                                         fontSize: 12,
                                         color: readings.PM ? "#e2e8f0" : "#fca5a5",
+                                        cursor: readings.PM ? "pointer" : "default",
+                                        transition: "all 0.2s",
+                                      }}
+                                      onMouseEnter={(e) => {
+                                        if (readings.PM) {
+                                          e.target.style.background = "#334155";
+                                          e.target.style.borderColor = "#64748b";
+                                        }
+                                      }}
+                                      onMouseLeave={(e) => {
+                                        if (readings.PM) {
+                                          e.target.style.background = "#1e293b";
+                                          e.target.style.borderColor = "#334155";
+                                        }
                                       }}
                                     >
                                       <div style={{ fontWeight: 600 }}>

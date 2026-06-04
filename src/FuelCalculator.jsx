@@ -91,6 +91,9 @@ export default function FuelCalculator() {
   const [notes, setNotes] = useState("");
   const [readingHistory, setReadingHistory] = useState({});
   const [validationWarnings, setValidationWarnings] = useState([]);
+  const [showMenu, setShowMenu] = useState(false);
+  const [showReadingsModal, setShowReadingsModal] = useState(false);
+  const [readingsDB, setReadingsDB] = useState({});
 
   // Persist state to localStorage
   useEffect(() => {
@@ -145,7 +148,65 @@ export default function FuelCalculator() {
     } catch (e) { /* ignore */ }
   }, [products, date]);
 
-  // Clear data (for testing/debug)
+  // Load and save readings database
+  useEffect(() => {
+    try {
+      const saved = localStorage.getItem("fuel-readings-db");
+      if (saved) setReadingsDB(JSON.parse(saved));
+    } catch (e) { /* ignore */ }
+  }, []);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem("fuel-readings-db", JSON.stringify(readingsDB));
+    } catch (e) { /* ignore */ }
+  }, [readingsDB]);
+
+  // Save current reading to database when completed
+  const saveReadingToDatabase = useCallback(() => {
+    if (!name.trim() || products.length === 0) return;
+
+    const [year, month, day] = date.split("-");
+    const key = `${year}-${month}-${day}`;
+    const shiftType = startTime && parseNum(startTime.replace(":", ".")) < 12 ? "AM" : "PM";
+
+    const reading = {
+      operator: name,
+      date: date,
+      dateFormatted: new Date(date).toLocaleDateString("en-PH"),
+      shift: shiftType,
+      startTime,
+      endTime,
+      notes,
+      products: allResults.map(p => ({
+        type: p.type,
+        price: p.price,
+        total: p.res.retailAmount,
+      })),
+      grandTotal: grandRetail,
+      timestamp: new Date().toISOString(),
+    };
+
+    setReadingsDB(prev => ({
+      ...prev,
+      [key]: { ...prev[key], [shiftType]: reading }
+    }));
+  }, [name, date, products, allResults, grandRetail, startTime, endTime, notes]);
+
+  // Clear all data
+  const clearAllData = useCallback(() => {
+    if (confirm("Are you sure you want to clear ALL data and readings? This cannot be undone.")) {
+      localStorage.clear();
+      setProducts([]);
+      setSummary({ ws: "", expenses: "", deposit: "", cash: "" });
+      setStartTime("");
+      setEndTime("");
+      setNotes("");
+      setReadingsDB({});
+      setShowMenu(false);
+      alert("All data cleared!");
+    }
+  }, []);
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
     if (params.get("reset") === "true") {
@@ -186,7 +247,7 @@ export default function FuelCalculator() {
     const pumpIndex = product.readings.length;
     const lastReadingKey = `${product.type}-pump-${pumpIndex}`;
     const previousValue = readingHistory[lastReadingKey] || "";
-    
+
     setProducts((prev) =>
       prev.map((p) => (p.id === pid ? { ...p, readings: [...p.readings, { id: uid(), latest: "", previous: previousValue }] } : p))
     );
@@ -205,7 +266,7 @@ export default function FuelCalculator() {
         }
       }
     }
-    
+
     setProducts((prev) =>
       prev.map((p) =>
         p.id === pid ? { ...p, readings: p.readings.map((r) => (r.id === rid ? { ...r, [field]: val } : r)) } : p
@@ -309,7 +370,7 @@ export default function FuelCalculator() {
       pdf.setFontSize(10);
       pdf.text(`Date: ${formattedDate}`, 10, 20);
       pdf.text(`Operator: ${name}`, 10, 25);
-      
+
       if (startTime && endTime) {
         const duration = Math.round((parseNum(endTime.replace(":", ".")) - parseNum(startTime.replace(":", "."))) * 60) / 60;
         pdf.setFontSize(9);
@@ -485,7 +546,110 @@ export default function FuelCalculator() {
     }
   }, [name, date, products, allResults, summary, grandRetail, afterWS, afterExp, afterDep, overShort, ws, expenses, deposit, cash, hasCash]);
 
-  // ─── Render ───────────────────────────────────────────────────────────────
+  // Export readings history as PDF
+  const exportReadingsHistory = useCallback(() => {
+    try {
+      const pdf = new jsPDF({ orientation: "portrait", unit: "mm", format: "a4" });
+      const pageWidth = pdf.internal.pageSize.getWidth();
+      const pageHeight = pdf.internal.pageSize.getHeight();
+      let yPosition = 15;
+
+      pdf.setFillColor(30, 41, 59);
+      pdf.rect(0, 0, pageWidth, 25, "F");
+      pdf.setFontSize(16);
+      pdf.setTextColor(255, 255, 255);
+      pdf.setFont(undefined, "bold");
+      pdf.text("⛽ READINGS HISTORY", 10, 15);
+
+      yPosition = 35;
+
+      // Organize by year and month
+      const byYearMonth = {};
+      Object.entries(readingsDB).forEach(([dateKey, readings]) => {
+        const [year, month, day] = dateKey.split("-");
+        const yearMonthKey = `${year}-${month}`;
+        if (!byYearMonth[yearMonthKey]) byYearMonth[yearMonthKey] = [];
+        byYearMonth[yearMonthKey].push({ dateKey, day, readings });
+      });
+
+      const sortedYearMonths = Object.keys(byYearMonth).sort().reverse();
+
+      sortedYearMonths.forEach((yearMonth) => {
+        if (yPosition > pageHeight - 40) {
+          pdf.addPage();
+          yPosition = 15;
+        }
+
+        const [year, month] = yearMonth.split("-");
+        const monthName = new Date(year, parseInt(month) - 1).toLocaleDateString("en-PH", { month: "long", year: "numeric" });
+
+        pdf.setFontSize(12);
+        pdf.setTextColor(255, 255, 255);
+        pdf.setFont(undefined, "bold");
+        pdf.setFillColor(59, 130, 246);
+        pdf.rect(10, yPosition, pageWidth - 20, 7, "F");
+        pdf.text(monthName, 12, yPosition + 5);
+        yPosition += 10;
+
+        byYearMonth[yearMonth].sort((a, b) => parseInt(b.day) - parseInt(a.day)).forEach((entry) => {
+          if (yPosition > pageHeight - 30) {
+            pdf.addPage();
+            yPosition = 15;
+          }
+
+          const { dateKey, day, readings } = entry;
+          const dateObj = new Date(dateKey);
+          const displayDate = dateObj.toLocaleDateString("en-PH", { weekday: "short", month: "short", day: "numeric" });
+
+          pdf.setFontSize(10);
+          pdf.setTextColor(0, 0, 0);
+          pdf.setFont(undefined, "bold");
+          pdf.text(`📅 ${displayDate}`, 12, yPosition);
+          yPosition += 6;
+
+          // AM shift
+          if (readings.AM) {
+            const am = readings.AM;
+            pdf.setFontSize(9);
+            pdf.setFont(undefined, "normal");
+            pdf.setTextColor(100, 100, 100);
+            pdf.text(`🌅 AM (${am.startTime || "—"} to ${am.endTime || "—"}) | ${am.operator} | ₱${fmt(am.grandTotal)}`, 14, yPosition);
+          } else {
+            pdf.setFontSize(9);
+            pdf.setTextColor(220, 38, 38);
+            pdf.setFont(undefined, "bold");
+            pdf.text(`⚠ AM: MISSING READING`, 14, yPosition);
+          }
+          yPosition += 5;
+
+          // PM shift
+          if (readings.PM) {
+            const pm = readings.PM;
+            pdf.setFontSize(9);
+            pdf.setFont(undefined, "normal");
+            pdf.setTextColor(100, 100, 100);
+            pdf.text(`🌆 PM (${pm.startTime || "—"} to ${pm.endTime || "—"}) | ${pm.operator} | ₱${fmt(pm.grandTotal)}`, 14, yPosition);
+          } else {
+            pdf.setFontSize(9);
+            pdf.setTextColor(220, 38, 38);
+            pdf.setFont(undefined, "bold");
+            pdf.text(`⚠ PM: MISSING READING`, 14, yPosition);
+          }
+          yPosition += 7;
+        });
+      });
+
+      pdf.setFontSize(8);
+      pdf.setTextColor(150, 150, 150);
+      pdf.text(`Generated on ${new Date().toLocaleString("en-PH")}`, 10, pageHeight - 8);
+
+      pdf.save(`Readings-History-${new Date().toISOString().slice(0, 10)}.pdf`);
+      alert("Readings history exported successfully!");
+    } catch (error) {
+      console.error("Error exporting readings:", error);
+      alert("Error exporting readings");
+    }
+  }, [readingsDB]);
   return (
     <div style={{ fontFamily: "'Segoe UI', system-ui, sans-serif", background: "#f0f4f8", minHeight: "100vh", paddingBottom: 40 }}>
       {/* ── Header ── */}
@@ -498,9 +662,84 @@ export default function FuelCalculator() {
             width: 42, height: 42, borderRadius: 10, background: "linear-gradient(135deg, #22d3ee, #3b82f6)",
             display: "flex", alignItems: "center", justifyContent: "center", fontSize: 20,
           }}>⛽</div>
-          <div>
+          <div style={{ flex: 1 }}>
             <div style={{ fontSize: 18, fontWeight: 800, letterSpacing: -0.5 }}>Fuel Sales Calculator</div>
             <div style={{ fontSize: 12, color: "#94a3b8" }}>Daily Pump Reading Sheet</div>
+          </div>
+
+          {/* Menu Button */}
+          <div style={{ position: "relative" }}>
+            <button
+              onClick={() => setShowMenu(!showMenu)}
+              style={{
+                background: "rgba(255,255,255,0.1)", border: "none", color: "#94a3b8",
+                padding: "8px 10px", borderRadius: 6, cursor: "pointer", fontSize: 20,
+              }}
+              title="Menu"
+            >
+              ⋮
+            </button>
+
+            {/* Dropdown Menu */}
+            {showMenu && (
+              <div style={{
+                position: "absolute", top: "100%", right: 0, marginTop: 4,
+                background: "#1e293b", border: "1px solid #334155", borderRadius: 8,
+                minWidth: "200px", boxShadow: "0 4px 12px rgba(0,0,0,0.3)", zIndex: 1000,
+              }}>
+                <button
+                  onClick={() => {
+                    setShowReadingsModal(true);
+                    setShowMenu(false);
+                  }}
+                  style={{
+                    width: "100%", padding: "10px 14px", border: "none",
+                    background: "transparent", color: "#e2e8f0", cursor: "pointer",
+                    fontSize: 13, textAlign: "left", borderBottom: "1px solid #334155",
+                  }}
+                >
+                  📂 View Readings
+                </button>
+                <button
+                  onClick={() => {
+                    saveReadingToDatabase();
+                    setShowMenu(false);
+                  }}
+                  style={{
+                    width: "100%", padding: "10px 14px", border: "none",
+                    background: "transparent", color: "#e2e8f0", cursor: "pointer",
+                    fontSize: 13, textAlign: "left", borderBottom: "1px solid #334155",
+                  }}
+                >
+                  💾 Save Reading to History
+                </button>
+                <button
+                  onClick={() => {
+                    exportReadingsHistory();
+                    setShowMenu(false);
+                  }}
+                  style={{
+                    width: "100%", padding: "10px 14px", border: "none",
+                    background: "transparent", color: "#e2e8f0", cursor: "pointer",
+                    fontSize: 13, textAlign: "left", borderBottom: "1px solid #334155",
+                  }}
+                >
+                  📄 Export History as PDF
+                </button>
+                <button
+                  onClick={() => {
+                    clearAllData();
+                  }}
+                  style={{
+                    width: "100%", padding: "10px 14px", border: "none",
+                    background: "transparent", color: "#fca5a5", cursor: "pointer",
+                    fontSize: 13, textAlign: "left",
+                  }}
+                >
+                  🔄 Reset All Data
+                </button>
+              </div>
+            )}
           </div>
         </div>
         <div style={{ display: "flex", gap: 8 }}>
@@ -534,7 +773,7 @@ export default function FuelCalculator() {
           <div style={{ fontSize: 11, color: "#94a3b8", fontWeight: 700, letterSpacing: 1, marginBottom: 10 }}>
             ⏱️ SHIFT TRACKING & NOTES
           </div>
-          
+
           {/* Time Fields */}
           <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8, marginBottom: 12 }}>
             <div>
@@ -931,6 +1170,166 @@ export default function FuelCalculator() {
               <span style={{ fontSize: 16 }}>📄</span>
               Save as PDF
             </button>
+          </div>
+        )}
+
+        {/* Readings History Modal */}
+        {showReadingsModal && (
+          <div style={{
+            position: "fixed", top: 0, left: 0, right: 0, bottom: 0,
+            background: "rgba(0,0,0,0.6)", display: "flex", alignItems: "center", justifyContent: "center",
+            zIndex: 2000, padding: 16,
+          }}>
+            <div style={{
+              background: "#0f172a", borderRadius: 14, width: "100%", maxWidth: "600px",
+              maxHeight: "80vh", overflow: "auto", border: "2px solid #334155",
+              boxShadow: "0 10px 40px rgba(0,0,0,0.5)",
+            }}>
+              {/* Modal Header */}
+              <div style={{
+                background: "linear-gradient(135deg, #1e293b 0%, #0f172a 100%)",
+                padding: "16px 20px", borderBottom: "1px solid #334155",
+                display: "flex", justifyContent: "space-between", alignItems: "center",
+              }}>
+                <h2 style={{ color: "white", margin: 0, fontSize: 16, fontWeight: 700 }}>📂 Readings History</h2>
+                <button
+                  onClick={() => setShowReadingsModal(false)}
+                  style={{
+                    background: "transparent", border: "none", color: "#94a3b8",
+                    cursor: "pointer", fontSize: 24,
+                  }}
+                >
+                  ✕
+                </button>
+              </div>
+
+              {/* Modal Body */}
+              <div style={{ padding: 20 }}>
+                {Object.keys(readingsDB).length === 0 ? (
+                  <div style={{ textAlign: "center", color: "#94a3b8", padding: "40px 20px" }}>
+                    <div style={{ fontSize: 40, marginBottom: 12 }}>📭</div>
+                    <div style={{ fontSize: 14 }}>No readings recorded yet</div>
+                  </div>
+                ) : (
+                  (() => {
+                    const byYearMonth = {};
+                    Object.entries(readingsDB).forEach(([dateKey, readings]) => {
+                      const [year, month] = dateKey.split("-");
+                      const yearMonthKey = `${year}-${month}`;
+                      if (!byYearMonth[yearMonthKey]) byYearMonth[yearMonthKey] = [];
+                      byYearMonth[yearMonthKey].push({ dateKey, readings });
+                    });
+
+                    return Object.keys(byYearMonth)
+                      .sort()
+                      .reverse()
+                      .map((yearMonth) => {
+                        const [year, month] = yearMonth.split("-");
+                        const monthName = new Date(year, parseInt(month) - 1).toLocaleDateString("en-PH", {
+                          month: "long",
+                          year: "numeric",
+                        });
+
+                        return (
+                          <div key={yearMonth} style={{ marginBottom: 20 }}>
+                            <div style={{
+                              background: "#1e293b", color: "#3b82f6", padding: "8px 12px",
+                              borderRadius: 6, fontWeight: 700, fontSize: 13, marginBottom: 12,
+                            }}>
+                              📅 {monthName}
+                            </div>
+
+                            {byYearMonth[yearMonth]
+                              .sort((a, b) => b.dateKey.localeCompare(a.dateKey))
+                              .map(({ dateKey, readings }) => {
+                                const dateObj = new Date(dateKey);
+                                const displayDate = dateObj.toLocaleDateString("en-PH", {
+                                  weekday: "short",
+                                  month: "short",
+                                  day: "numeric",
+                                });
+
+                                return (
+                                  <div
+                                    key={dateKey}
+                                    style={{
+                                      background: "#0f172a", border: "1px solid #334155",
+                                      borderRadius: 8, padding: 12, marginBottom: 8,
+                                    }}
+                                  >
+                                    <div style={{ color: "#e2e8f0", fontWeight: 600, marginBottom: 8 }}>
+                                      {displayDate}
+                                    </div>
+
+                                    {/* AM Shift */}
+                                    <div
+                                      style={{
+                                        background: readings.AM ? "#1e293b" : "#7f1d1d",
+                                        border: readings.AM ? "1px solid #334155" : "1px solid #fca5a5",
+                                        borderRadius: 6,
+                                        padding: 8,
+                                        marginBottom: 8,
+                                        fontSize: 12,
+                                        color: readings.AM ? "#e2e8f0" : "#fca5a5",
+                                      }}
+                                    >
+                                      <div style={{ fontWeight: 600 }}>
+                                        {readings.AM ? "🌅 AM" : "⚠️ AM"} {readings.AM ? `(${readings.AM.startTime || "—"})` : ": Missing"}
+                                      </div>
+                                      {readings.AM && (
+                                        <div style={{ fontSize: 11, color: "#94a3b8", marginTop: 4 }}>
+                                          {readings.AM.operator} • ₱{fmt(readings.AM.grandTotal)}
+                                        </div>
+                                      )}
+                                    </div>
+
+                                    {/* PM Shift */}
+                                    <div
+                                      style={{
+                                        background: readings.PM ? "#1e293b" : "#7f1d1d",
+                                        border: readings.PM ? "1px solid #334155" : "1px solid #fca5a5",
+                                        borderRadius: 6,
+                                        padding: 8,
+                                        fontSize: 12,
+                                        color: readings.PM ? "#e2e8f0" : "#fca5a5",
+                                      }}
+                                    >
+                                      <div style={{ fontWeight: 600 }}>
+                                        {readings.PM ? "🌆 PM" : "⚠️ PM"} {readings.PM ? `(${readings.PM.startTime || "—"})` : ": Missing"}
+                                      </div>
+                                      {readings.PM && (
+                                        <div style={{ fontSize: 11, color: "#94a3b8", marginTop: 4 }}>
+                                          {readings.PM.operator} • ₱{fmt(readings.PM.grandTotal)}
+                                        </div>
+                                      )}
+                                    </div>
+                                  </div>
+                                );
+                              })}
+                          </div>
+                        );
+                      });
+                  })()
+                )}
+              </div>
+
+              {/* Modal Footer */}
+              <div style={{
+                borderTop: "1px solid #334155", padding: "12px 20px",
+                display: "flex", gap: 8, justifyContent: "flex-end",
+              }}>
+                <button
+                  onClick={() => setShowReadingsModal(false)}
+                  style={{
+                    padding: "8px 16px", borderRadius: 6, border: "none",
+                    background: "#334155", color: "#e2e8f0", cursor: "pointer",
+                    fontSize: 12, fontWeight: 600,
+                  }}
+                >
+                  Close
+                </button>
+              </div>
+            </div>
           </div>
         )}
       </div>
